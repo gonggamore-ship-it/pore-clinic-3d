@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>꾹! 모공 클리닉 3D</title>
+<meta name="claude:search" content="3D 블랙헤드·여드름 짜기 시뮬레이션 게임. 클리닉 베드에 누운 손님의 얼굴 전체가 보이고, 난이도(쉬움~지옥)가 높을수록 여드름이 많아집니다. 스팀 타월로 피부를 데운 뒤 장갑 낀 손가락이나 압출기로 모공을 꾹 눌러 피지를 빼고, 바늘·소독솜·물티슈로 마무리합니다. 절차적 스킨 셰이더로 모공과 피부결을 매크로 사진처럼 표현했고, 끝나면 전후 비교 이미지와 점수가 나옵니다. Pimple popping / blackhead extraction simulator.">
+<meta name="description" content="3D 블랙헤드·여드름 짜기 게임 — 스팀, 압출, 소독까지.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='28' fill='%23f0b89a'/%3E%3Ccircle cx='32' cy='32' r='9' fill='%23fff1cf'/%3E%3Ccircle cx='32' cy='32' r='4' fill='%233a2a20'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="css/style.css">
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+  }
+}
+</script>
+</head>
+<body>
+<div id="app">
+  <canvas id="c"></canvas>
+  <div class="vignette"></div>
+
+  <div id="loading" class="loading">
+    <div class="spinner"></div>
+    <span id="loading-text">피부 결을 만드는 중…</span>
+  </div>
+
+  <!-- 타이틀 -->
+  <section id="scr-title" class="screen hidden">
+    <div class="title-card">
+      <div class="badge">3D 스킨 클리닉</div>
+      <h1>꾹! 모공 클리닉</h1>
+      <p class="sub">스팀으로 데우고 · 꾹 눌러서 · 쏙 빼고 · 슥 닦기</p>
+      <button id="btn-start" class="btn primary big">시작</button>
+      <p class="tiny">
+        얼굴 전체에서 부위를 눌러 확대 → 모공을 꾹 누르고 기다리기<br>
+        PC: 휠 = 확대 · 오른쪽 드래그 = 이동 · 0 = 전체 보기<br>
+        모바일: 두 손가락 = 이동/확대
+      </p>
+    </div>
+  </section>
+
+  <!-- 손님/설정 -->
+  <section id="scr-setup" class="sheet hidden">
+    <div class="sheet-inner">
+      <h2>오늘의 손님</h2>
+      <div id="customer-list" class="cards"></div>
+      <p id="customer-line" class="line"></p>
+      <div class="row"><span>난이도 <small id="diff-note" class="note"></small></span><div class="seg" id="seg-diff"></div></div>
+      <div class="row"><span>피지 양</span><div class="seg" id="seg-amount"></div></div>
+      <div class="row"><span>화이트헤드·화농</span><div class="seg" id="seg-white"></div></div>
+      <div class="row"><span>표현</span><div class="seg" id="seg-real"></div></div>
+      <button id="btn-towel" class="btn primary wide">스팀 타월 올리기</button>
+    </div>
+  </section>
+
+  <!-- 플레이 HUD -->
+  <section id="hud" class="hidden">
+    <div class="hud-top">
+      <div class="pill" id="hud-count"><b>0</b> / 0</div>
+      <div class="heat">
+        <span>피부 온도</span>
+        <div class="bar"><i id="heat-bar"></i></div>
+      </div>
+      <button id="btn-full" class="btn ghost" title="얼굴 전체 보기 (0)">전체</button>
+      <button id="btn-finish" class="btn ghost">완성</button>
+    </div>
+
+    <div id="towel-panel" class="towel-panel hidden">
+      <p id="towel-text">따끈한 스팀으로 모공을 여는 중…</p>
+      <button id="btn-towel-off" class="btn primary" disabled>타월 치우기</button>
+    </div>
+
+    <nav class="toolbar" id="toolbar">
+      <button class="tool active" data-tool="finger" title="손가락 (1)">
+        <svg viewBox="0 0 24 24"><path d="M8 21v-6.5L5.6 12a1.6 1.6 0 0 1 2.3-2.3L9 10.8V4.5a1.5 1.5 0 0 1 3 0V10m0-1.5a1.5 1.5 0 0 1 3 0V11m0-1a1.5 1.5 0 0 1 3 0v1.5m0-.5a1.5 1.5 0 0 1 3 0V16a5 5 0 0 1-5 5h-3"/></svg>
+        <span>손가락</span></button>
+      <button class="tool" data-tool="extractor" title="압출기 (2)">
+        <svg viewBox="0 0 24 24"><circle cx="6" cy="6" r="3"/><path d="M8.2 8.2 20 20"/></svg>
+        <span>압출기</span></button>
+      <button class="tool" data-tool="needle" title="바늘 (3)">
+        <svg viewBox="0 0 24 24"><path d="M3 21 14 10"/><path d="m13 7 4 4"/><path d="M15.5 8.5 20 4"/></svg>
+        <span>바늘</span></button>
+      <button class="tool" data-tool="cotton" title="소독솜 (4)">
+        <svg viewBox="0 0 24 24"><ellipse cx="12" cy="13" rx="8" ry="5"/><path d="M7 11c1.5-1 3-1 5 0s3.5 1 5 0"/></svg>
+        <span>소독솜</span></button>
+      <button class="tool" data-tool="wipe" title="물티슈 (5)">
+        <svg viewBox="0 0 24 24"><path d="M4 7c3-2 5 2 8 0s5 2 8 0v11c-3 2-5-2-8 0s-5-2-8 0z"/></svg>
+        <span>물티슈</span></button>
+      <button class="tool" data-action="towel" title="스팀 타월 다시 올리기">
+        <svg viewBox="0 0 24 24"><rect x="4" y="9" width="16" height="10" rx="2"/><path d="M8 6c0-1 1-1 1-2M12 6c0-1 1-1 1-2M16 6c0-1 1-1 1-2"/></svg>
+        <span>타월</span></button>
+    </nav>
+  </section>
+
+  <div id="toast" class="toast"></div>
+
+  <!-- 공유 이미지 미리보기 (다운로드가 막힌 환경에서도 우클릭/길게 눌러 저장) -->
+  <div id="share-modal" class="screen hidden">
+    <div class="share-card">
+      <img id="share-img" alt="결과 이미지">
+      <p>이미지를 우클릭(모바일은 길게 누르기)해서 저장하세요</p>
+      <button id="btn-share-close" class="btn">닫기</button>
+    </div>
+  </div>
+
+  <!-- 결과 -->
+  <section id="scr-result" class="screen hidden">
+    <div class="result-card">
+      <div class="badge" id="res-customer">손님</div>
+      <h2>시술 완료!</h2>
+      <div class="ba">
+        <figure><img id="img-before" alt="시술 전"><figcaption>BEFORE</figcaption></figure>
+        <figure><img id="img-after" alt="시술 후"><figcaption>AFTER</figcaption></figure>
+      </div>
+      <div class="stats" id="stats"></div>
+      <p class="rank" id="rank"></p>
+      <div class="btns">
+        <button id="btn-save" class="btn">이미지 저장</button>
+        <button id="btn-again" class="btn primary">다른 손님 받기</button>
+      </div>
+    </div>
+  </section>
+</div>
+
+<script type="module" src="js/main.js"></script>
+</body>
+</html>
