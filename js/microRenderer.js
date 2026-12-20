@@ -13,7 +13,8 @@ const u = new THREE.Vector3(), v = new THREE.Vector3(), radial = new THREE.Vecto
 const first = new THREE.Vector3();
 
 function tubeIndices(capacity) {
-  const idx = new Uint16Array(capacity * MICRO_TRIANGLES * 3);
+  const Index = capacity * VERTS > 65535 ? Uint32Array : Uint16Array;
+  const idx = new Index(capacity * MICRO_TRIANGLES * 3);
   let o = 0;
   for (let i = 0; i < capacity; i++) {
     const root = i * VERTS, tip = root + VERTS - 1;
@@ -42,7 +43,7 @@ function path(surface, m, frozen, r, length) {
     height.call(surface, x, y - e) - height.call(surface, x, y + e), 2 * e).normalize();
   const fall = m.settle * m.settle * (3 - 2 * m.settle);
   const step = (length - 0.9 * r) / (RINGS - 1);
-  points[0].set(x, y, z).addScaledVector(normal, r * (1.22 * fall - 0.16));
+  points[0].set(x, y, z).addScaledVector(normal, r * (1.22 * fall - 0.16) + (m.lift || 0));
   for (let j = 1; j < RINGS; j++) {
     const t = (j - 0.5) / (RINGS - 1);
     const angle = m.angle + t * m.curl * Math.min(1, 3 * length);
@@ -66,9 +67,13 @@ function path(surface, m, frozen, r, length) {
 }
 
 function writeTube(geometry, slot, surface, m, frozen) {
-  const { position, normal: normals, color } = geometry.attributes;
   const length = Math.max(0.003, m.extracted), r = Math.min(m.r, length * 0.43);
   path(surface, m, frozen, r, length);
+  writeRings(geometry, slot, m, r);
+}
+
+function writeRings(geometry, slot, m, r) {
+  const { position, normal: normals, color } = geometry.attributes;
   const root = slot * VERTS;
   // 피부에서 검게 보이던 것은 뽑았을 때도 끝이 검어야 어색하지 않다
   const oxidation = Math.min(1, Math.max(0, (m.dark - 0.3) / 0.45));
@@ -104,18 +109,61 @@ function writeTube(geometry, slot, surface, m, frozen) {
   color.setXYZW(tip, 0.93 - 0.92 * oxidation, 0.76 - 0.75 * oxidation, 0.49 - 0.48 * oxidation, 0.96);
 }
 
+function tubeGeometry(capacity, dynamic) {
+  const geometry = new THREE.BufferGeometry();
+  for (const [name, size] of [['position', 3], ['normal', 3], ['color', 4]]) {
+    const attr = new THREE.BufferAttribute(new Float32Array(capacity * VERTS * size), size);
+    if (dynamic) attr.setUsage(THREE.DynamicDrawUsage);
+    geometry.setAttribute(name, attr);
+  }
+  geometry.setIndex(tubeIndices(capacity));
+  geometry.setDrawRange(0, 0);
+  return geometry;
+}
+
+// 도구 좌표계의 피지. 인덱스·색·법선·끝마개를 피부 위 튜브와 공유한다.
+export class AttachedPieces {
+  constructor(parent, capacity) {
+    this.geometry = tubeGeometry(capacity, true);
+    this.mesh = new THREE.Mesh(this.geometry, new THREE.MeshStandardMaterial({
+      vertexColors: true, roughness: 0.42,
+    }));
+    this.mesh.frustumCulled = false;
+    this.mesh.visible = false;
+    parent.add(this.mesh);
+  }
+
+  write(slot, piece, origin, axis, length) {
+    const r = Math.min(piece.r, length * 0.42);
+    for (let j = 0; j < RINGS; j++) {
+      points[j].copy(origin).addScaledVector(axis, r * 0.45 + (length - r * 0.9) * j / (RINGS - 1));
+    }
+    writeRings(this.geometry, slot, piece, r);
+  }
+
+  flush(count) {
+    this.mesh.visible = count > 0;
+    this.geometry.setDrawRange(0, count * MICRO_TRIANGLES * 3);
+    if (!count) return;
+    for (const attr of Object.values(this.geometry.attributes)) {
+      attr.addUpdateRange(0, count * VERTS * attr.itemSize);
+      attr.needsUpdate = true;
+    }
+  }
+
+  dispose() {
+    this.mesh.removeFromParent();
+    this.geometry.dispose();
+    this.mesh.material.dispose();
+  }
+}
+
 class Batch {
   constructor(owner, dynamic) {
     this.owner = owner;
     this.dynamic = dynamic;
     this.items = [];
-    const geometry = new THREE.BufferGeometry();
-    for (const [name, size] of [['position', 3], ['normal', 3], ['color', 4]]) {
-      const attr = new THREE.BufferAttribute(new Float32Array(PAGE * VERTS * size), size);
-      if (dynamic) attr.setUsage(THREE.DynamicDrawUsage);
-      geometry.setAttribute(name, attr);
-    }
-    geometry.setIndex(tubeIndices(PAGE));
+    const geometry = tubeGeometry(PAGE, dynamic);
     this.mesh = new THREE.Mesh(geometry, owner.material);
     this.mesh.name = dynamic ? 'Micro · rising' : 'Micro · resting';
     this.mesh.visible = false;
@@ -179,6 +227,7 @@ export class MicroRenderer {
     this.live = [];
     this.rest = [];
     this.dirty = new Set();
+    this.heaps = new Set();
   }
 
   put(m, dynamic) {
@@ -195,8 +244,33 @@ export class MicroRenderer {
     this.put(m, false);
   }
 
+  // 모공 좌표는 소독과 재압출에 계속 쓰인다. 내려놓은 조각만 별도로 묶어 닦는다.
+  deposit(x, y, pile) {
+    if (!pile.count) return;
+    const pieces = [], scale = pile.scale;
+    for (const p of pile.pieces) {
+      const a = p.angle, radius = 0.165 * Math.sqrt(p.radial) * scale;
+      const length = Math.min(0.3, p.len * 0.82) * scale;
+      const m = {
+        x: x + Math.cos(a) * radius - 0.45 * length * Math.cos(p.lay),
+        y: y + Math.sin(a) * radius - 0.45 * length * Math.sin(p.lay),
+        angle: p.lay, curl: p.radial - 0.5, dark: p.dark, r: p.r * scale, extracted: length,
+        state: 'done', settle: 1, lift: p.layer * (1 - 0.65 * p.radial) * scale,
+      };
+      this.put(m, false);
+      pieces.push(m);
+    }
+    this.heaps.add({ x, y, pieces, count: pile.count });
+  }
+
   wipe(field, x, y) {
     let wiped = 0;
+    for (const heap of this.heaps) {
+      if (Math.hypot(heap.x - x, heap.y - y) > 0.75) continue;
+      for (const p of heap.pieces) p.batch.remove(p);
+      wiped += heap.count;
+      this.heaps.delete(heap);
+    }
     field.nearby(x, y, 1.2, m => {
       if (m.state !== 'done' || !m.batch) return;
       if (Math.hypot(m.x - x, m.y - y) > 0.75 && Math.hypot(m.midX - x, m.midY - y) > 0.75) return;
@@ -228,6 +302,7 @@ export class MicroRenderer {
   }
 
   clear() {
+    this.heaps.clear();
     for (const mesh of this.group.children) mesh.geometry.dispose();
     this.group.clear();
     this.live.length = this.rest.length = 0;

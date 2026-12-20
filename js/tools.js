@@ -1,5 +1,6 @@
 // 도구 메시: 장갑 낀 손가락 2개, 압출기, 바늘, 소독솜, 물티슈, 조준 링
 import * as THREE from 'three';
+import { Spatula } from './spatula.js';
 
 const UP = new THREE.Vector3(0, 0, 1);
 const _q = new THREE.Quaternion(), _v = new THREE.Vector3(), _w = new THREE.Vector3();
@@ -41,6 +42,8 @@ export class Tools {
       this.group.add(m);
       return m;
     });
+
+    this.spatula = new Spatula(this.group, M.steel);
 
     // 압출기 (루프 + 목 + 손잡이)
     this.extractor = new THREE.Group();
@@ -126,6 +129,8 @@ export class Tools {
   setTool(name) {
     this.tool = name;
     this.fingers.forEach(f => (f.visible = name === 'finger'));
+    this.spatula.group.visible = name === 'spatula';
+    this.spatula.aim.visible = false;
     this.extractor.visible = name === 'extractor';
     this.needle.visible = name === 'needle';
     this.cotton.visible = name === 'cotton';
@@ -180,6 +185,8 @@ export class Tools {
         // 가장 낮은 점(지문면)이 접촉점에 오도록 배치
         f.position.set(tx - dir.x * R, ty - dir.y * R, contactZ - dir.z * R + R);
       });
+    } else if (this.tool === 'spatula') {
+      this.spatula.update(S, cx, cy, s.dragDir, s.pile);
     } else if (this.tool === 'extractor') {
       const lift = s.pressing ? -0.025 * p : 0.14;
       this.extractor.position.set(cx, cy, S.heightAt(cx, cy) + 0.03 + lift);

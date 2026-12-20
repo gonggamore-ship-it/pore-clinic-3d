@@ -92,7 +92,7 @@ export function populateMicro(face, zoneMap, large, cust, level, lengthScale, ra
     // 검은 것도 대부분은 짙은 갈색~회흑색, 일부만 새까맣게
     const dark = rand() < profile.black ? 0.5 + 0.46 * rand() ** 1.7 : 0.19 + 0.16 * rand();
     return {
-      type: 'micro', x, y, r, len, dark, extracted: 0, state: 'closed', disinfected: false,
+      type: 'micro', x, y, r, len, remaining: len, dark, extracted: 0, state: 'closed', disinfected: false,
       resist: LESION_TYPES.micro.resist * (0.43 + rand() + dark * 0.36),
       angle: rand() * 2 * Math.PI, curl: rand() - 0.5, settle: 0,
       // 작은 마개도 2048 마스크에서 중앙의 2~3 텍셀을 덮는다.
@@ -111,15 +111,23 @@ export function squeezeArea(tool, axis, normal) {
   return { rx: 0.58, ry: 0.325, cos: Math.cos(axis), sin: Math.sin(axis) };
 }
 
-export function startSqueeze(field, x, y, area) {
+export function startSqueeze(field, x, y, area, covered) {
   const { rx, ry, cos, sin } = area;
   const targets = [];
   field.nearby(x, y, rx, (m, dx, dy) => {
-    if (m.state === 'done') return;
+    if (m.state === 'done' || covered?.(m)) return;
     const distance = Math.hypot((dx * cos + dy * sin) / rx, (dy * cos - dx * sin) / ry);
     if (distance <= 1) targets.push({ m, distance });
   });
   return { targets, pending: targets.length };
+}
+
+// 손가락과 주걱 모두 같은 저항 문턱을 넘긴 뒤에만 올라온다.
+export function riseRate(m, pressure, heat, distance) {
+  const threshold = m.resist * (1.16 - 0.56 * heat) + 0.09 * distance;
+  if (pressure <= threshold) return 0;
+  return (0.27 + 0.54 * heat) * (1.22 - m.resist) * (1 - 0.46 * distance)
+    * (0.28 + pressure - threshold);
 }
 
 export function advanceSqueeze(pr, dt, heat, onStart, onDone) {
@@ -129,17 +137,15 @@ export function advanceSqueeze(pr, dt, heat, onStart, onDone) {
   let starts = 0, pops = 0;
   for (const { m, distance } of targets) {
     if (m.state === 'done' || distance > reach) continue;
-    const threshold = m.resist * (1.16 - 0.56 * heat) + 0.09 * distance;
-    if (p <= threshold || dt <= 0) continue;
+    const speed = riseRate(m, p, heat, distance) * (loop ? 1.7 : 1);
+    if (!speed || dt <= 0) continue;
     if (m.state !== 'rising') {
       m.state = 'rising';
       onStart(m);
       starts++;
     }
-    const speed = (0.27 + 0.54 * heat) * (1.22 - m.resist) * (1 - 0.46 * distance)
-      * (0.28 + p - threshold) * (loop ? 1.7 : 1);
-    m.extracted = Math.min(m.len, m.extracted + dt * speed);
-    if (m.extracted >= m.len) {
+    m.extracted = Math.min(m.remaining, m.extracted + dt * speed);
+    if (m.extracted >= m.remaining) {
       m.state = 'done';
       pr.micro.pending--;
       onDone(m);

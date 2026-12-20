@@ -55,6 +55,23 @@ export class Sfx {
     n.f.frequency.setTargetAtTime(260 + level * 520 + Math.random() * 80, t, 0.04);
   }
 
+  scrape(speed, pressure) {
+    if (!this.ctx || (!speed && !this.scrapeNode)) return;
+    const c = this.ctx;
+    if (!this.scrapeNode) {
+      const src = c.createBufferSource(), f = c.createBiquadFilter(), g = c.createGain();
+      src.buffer = this.noise; src.loop = true;
+      f.type = 'bandpass'; f.Q.value = 0.72;
+      g.gain.value = 0;
+      src.connect(f); f.connect(g); g.connect(this.master);
+      src.start();
+      this.scrapeNode = { f, g };
+    }
+    const { f, g } = this.scrapeNode, v = Math.min(1, speed / 2.2);
+    f.frequency.setTargetAtTime(510 + v * 1050 + pressure * 150, c.currentTime, 0.036);
+    g.gain.setTargetAtTime(0.22 * Math.sqrt(v) * pressure, c.currentTime, 0.04);
+  }
+
   // 한 프레임에 수십 개가 올라와도 종류별로 짧은 소리 하나만 재생한다.
   micro(starts, pops) {
     if (!this.ctx) return;
