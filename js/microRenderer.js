@@ -12,6 +12,12 @@ const normal = new THREE.Vector3(), tangent = new THREE.Vector3(), dir = new THR
 const u = new THREE.Vector3(), v = new THREE.Vector3(), radial = new THREE.Vector3();
 const first = new THREE.Vector3();
 
+// 모공에서 비스듬히 기운 머리도 핀셋으로 집도록 마지막 캡의 실제 위치를 돌려준다.
+export function tubeTip(m, out) {
+  if (!m?.batch) return null;
+  return out.fromBufferAttribute(m.batch.mesh.geometry.attributes.position, (m.slot + 1) * VERTS - 1);
+}
+
 function tubeIndices(capacity) {
   const Index = capacity * VERTS > 65535 ? Uint32Array : Uint16Array;
   const idx = new Index(capacity * MICRO_TRIANGLES * 3);
@@ -67,8 +73,16 @@ function path(surface, m, frozen, r, length) {
 }
 
 function writeTube(geometry, slot, surface, m, frozen) {
-  const length = Math.max(0.003, m.extracted), r = Math.min(m.r, length * 0.43);
-  path(surface, m, frozen, r, length);
+  let length = Math.max(0.003, m.extracted);
+  if (m.cup) {
+    points[0].set(m.x, m.y, surface.heightAt(m.x, m.y));
+    dir.subVectors(m.cup, points[0]);
+    length = Math.min(length, Math.max(0.003, dir.length()));
+    dir.normalize();
+    const step = (length - Math.min(m.r, length * 0.43) * 0.9) / (RINGS - 1);
+    for (let i = 1; i < RINGS; i++) points[i].copy(points[0]).addScaledVector(dir, step * i);
+  } else path(surface, m, frozen, Math.min(m.r, length * 0.43), length);
+  const r = Math.min(m.r, length * 0.43);
   writeRings(geometry, slot, m, r);
 }
 
@@ -228,6 +242,7 @@ export class MicroRenderer {
     this.rest = [];
     this.dirty = new Set();
     this.heaps = new Set();
+    this.limit = Infinity;
   }
 
   put(m, dynamic) {
@@ -245,6 +260,13 @@ export class MicroRenderer {
   }
 
   // 모공 좌표는 소독과 재압출에 계속 쓰인다. 내려놓은 조각만 별도로 묶어 닦는다.
+  drop(x, y, pore, length, angle) {
+    const m = { x, y, r: pore.r, dark: pore.dark, extracted: length,
+      angle, curl: pore.curl, state: 'done', settle: 0 };
+    this.put(m, true);
+    this.heaps.add({ x, y, pieces: [m], count: 1 });
+  }
+
   deposit(x, y, pile) {
     if (!pile.count) return;
     const pieces = [], scale = pile.scale;
@@ -280,7 +302,7 @@ export class MicroRenderer {
     return wiped;
   }
 
-  update(dt) {
+  update(dt, onStrip = 0) {
     for (const b of this.live) {
       for (let i = b.items.length - 1; i >= 0; i--) {
         const m = b.items[i];
@@ -299,6 +321,17 @@ export class MicroRenderer {
     }
     for (const b of this.dirty) b.flush();
     this.dirty.clear();
+    // 움직이는 튜브 우선. 가린 슬롯도 원래 좌표와 상태가 남아 닦기·재압출이 가능하다.
+    let left = this.limit;
+    for (const pages of [this.live, this.rest]) {
+      if (pages === this.rest) left = Math.max(0, left - onStrip);
+      for (let i = pages.length - 1; i >= 0; i--) {
+        const b = pages[i], n = Math.min(left, b.items.length);
+        b.mesh.visible = n > 0;
+        b.mesh.geometry.setDrawRange(0, n * MICRO_TRIANGLES * 3);
+        left -= n;
+      }
+    }
   }
 
   clear() {

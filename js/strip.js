@@ -107,7 +107,7 @@ export class PoreStrip {
     this.geo.setIndex(idx);
     this.texture = fabricTexture();
     this.mat = new THREE.MeshStandardMaterial({ map: this.texture, bumpMap: this.texture, bumpScale: 0.03,
-      side: THREE.DoubleSide, transparent: true, opacity: 0.81, roughness: 0.64, color: 0xc6c1b8 });
+      side: THREE.DoubleSide, transparent: true, forceSinglePass: true, opacity: 0.81, roughness: 0.64, color: 0xc6c1b8 });
     this.mesh = new THREE.Mesh(this.geo, this.mat);
     this.mesh.castShadow = this.mesh.receiveShadow = true;
     this.mesh.frustumCulled = false;
@@ -165,8 +165,9 @@ export class PoreStrip {
     this.geo.computeVertexNormals();
     this.geo.boundingSphere = null;
     if (!this.spikes) return;
-    for (let i = 0; i < this.pieces.length; i++) {
-      const p = this.pieces[i];
+    const shown = Math.min(this.samples.length, this.limit);
+    for (let i = 0; i < shown; i++) {
+      const p = this.samples[i];
       va.fromBufferAttribute(pos, p.a);
       vb.fromBufferAttribute(pos, p.b).sub(va);
       vc.fromBufferAttribute(pos, p.c).sub(va);
@@ -175,7 +176,7 @@ export class PoreStrip {
       const length = this.state === 'peel' ? Math.min(p.len, 0.015 + (this.line - p.at) * 0.88) : p.len;
       this.spikes.write(i, p, anchor, normal, length);
     }
-    this.spikes.flush(this.pieces.length);
+    this.spikes.flush(shown);
   }
 
   update(dt, heat, deformed) {
@@ -219,7 +220,9 @@ export class PoreStrip {
     ctx.field.nearby(x, y, Math.hypot(half, h * 1.1), add);
     ctx.lesions.forEach(add);
     this.targets.sort((a, b) => b.at - a.at);
-    this.spikes = new AttachedPieces(this.group, Math.max(this.targets.length, 1));
+    this.limit = ctx.renderer.limit;
+    this.samples = [];
+    this.spikes = new AttachedPieces(this.group, Math.max(1, Math.min(this.limit, this.targets.length)));
   }
 
   peel(distance, speed, ctx) {
@@ -234,9 +237,13 @@ export class PoreStrip {
       if (fast > 0) ctx.irritate(m, fast);
       const len = pullLength(m, this.dry, ctx.heat, speed, ctx.random);
       if (!len) continue;
-      this.pieces.push({ ...target, len, dark: Math.max(0.62, m.dark), r: m.r });
+      const piece = { ...target, len, dark: Math.max(0.62, m.dark), r: m.r };
+      const total = this.pieces.push(piece);
+      // 상한을 넘겨도 박리 시작 쪽에만 몰리지 않게 대표 조각을 바꾼다.
+      const slot = total <= this.limit ? total - 1 : Math.floor((total * 0.61803398875 % 1) * total);
+      if (slot < this.limit) this.samples[slot] = piece;
       this.longest = Math.max(this.longest, len);
-      ctx.collect(m, len, true);
+      ctx.collect(m, len, 'strip');
       count++;
     }
     ctx.sound.micro(count, count);

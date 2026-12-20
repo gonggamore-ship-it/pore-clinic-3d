@@ -93,8 +93,11 @@ export class Worm {
     this.r0 = o.radius;
     this.angle = o.angle;
     this.kind = o.kind;
+    this.long = o.long;
+    this.detail = o.detail || 1;
     const rand = rng(o.seed || 7);
     this.curl = (rand() - 0.5) * 1.4;
+    if (this.long) this.curl = Math.sign(this.curl || 1) * (0.85 + Math.abs(this.curl));
     this.wig = 0.15 + rand() * 0.35;
     this.wf = 3 + rand() * 4;
     this.ph = rand() * 6.28;
@@ -124,6 +127,7 @@ export class Worm {
   }
 
   radiusAt(s, L) {
+    if (this.kind === 'hard') return this.r0 * (0.88 + 0.12 * Math.sin(Math.PI * s / L));
     let r = this.r0;
     r *= 0.78 + 0.22 * sstep(0, 0.05, s);                        // 모공에 조여진 뿌리
     r *= 0.42 + 0.58 * sstep(0, Math.min(0.14, L * 0.45 + 1e-3), L - s); // 둥근 끝
@@ -135,26 +139,52 @@ export class Worm {
   computePath() {
     const S = this.surface;
     const L = Math.max(this.L, 0.012);
-    const ds = 0.02;
+    const ds = 0.02 * this.detail;
     const count = Math.max(3, Math.ceil(L / ds) + 1);
     const step = L / (count - 1);
     const pts = [], radii = [], us = [];
+    if (this.held) {
+      const { tip, dir } = this.held;
+      for (let i = 0; i < count; i++) {
+        pts.push(tip.clone().addScaledVector(dir, i * step - L));
+        radii.push(this.radiusAt(i * step, L));
+        us.push(i / (count - 1));
+      }
+      this.points = pts;
+      return { pts, radii, us };
+    }
     const n = S.normalAt(this.x, this.y);
-    const lb = this.stiff * (1 - this.settle) + 0.02;
-    const pos = new THREE.Vector3(this.x, this.y, S.heightAt(this.x, this.y) - (this.attached ? 0.04 : 0) + (this.attached ? 0 : this.r0 * 0.6 * (1 - this.settle)));
-    const dir = new THREE.Vector3(), lay = new THREE.Vector3();
+    const pos = new THREE.Vector3(this.x, this.y, S.heightAt(this.x, this.y));
+    const dir = new THREE.Vector3(), lay = new THREE.Vector3(), prev = new THREE.Vector3();
+    const hard = this.kind === 'hard', r0 = this.r0;
+    const lb = Math.max(0.12, this.stiff, r0 * 3.8);
+    const rest = sstep(0, 1, this.settle);
+    pos.addScaledVector(n, this.attached ? -Math.min(0.03, 0.4 * r0) : r0 * (0.78 + 0.15 * rest));
+    if (hard) pos.z += 0.18 * Math.sin(Math.PI * this.settle);
+    // 한 단면의 안쪽 반지름보다 작은 곡률로 꺾이면 링끼리 교차한다.
+    // 현재 단면을 강제로 위로 옮기지 않고 다음 진행 방향을 제한한다.
+    const maxTurn = Math.min(0.39, 0.44 * step / r0);
+    const slopeSpan = Math.max(S.cell, r0 * 1.5);
     for (let i = 0; i < count; i++) {
       const s = i * step;
       const r = this.radiusAt(s, L);
       pts.push(pos.clone()); radii.push(r); us.push(s / L);
-      const tLay = sstep(0, lb, s);
+      const tLay = hard ? rest : rest + (1 - rest) * sstep(0, lb, s);
       const phi = this.angle + this.curl * s + this.wig * Math.sin(s * this.wf + this.ph) * sstep(0.2, 0.8, s);
-      const fall = sstep(lb * 0.7, lb * 1.8 + 0.05, s);
-      lay.set(Math.cos(phi), Math.sin(phi), -0.9 * fall);
-      dir.copy(n).multiplyScalar(1 - tLay).addScaledVector(lay, tLay).normalize();
+      lay.set(Math.cos(hard ? this.angle : phi), Math.sin(hard ? this.angle : phi), 0);
+      const x = pos.x + slopeSpan * lay.x, y = pos.y + slopeSpan * lay.y;
+      const slope = (S.heightAt(x, y) - S.heightAt(pos.x - slopeSpan * lay.x, pos.y - slopeSpan * lay.y)) / (2 * slopeSpan);
+      const drop = (S.heightAt(x, y) + r * 0.89 - pos.z) / slopeSpan;
+      lay.z = hard ? -lay.dot(n) / n.z : slope + Math.max(-0.68, Math.min(0.72, drop - slope)) * tLay;
+      lay.normalize();
+      const angle = tLay * Math.PI / 2;
+      dir.copy(n).multiplyScalar(Math.cos(angle)).addScaledVector(lay, Math.sin(angle)).normalize();
+      if (i) {
+        const change = Math.sqrt(Math.max(0, 2 - 2 * dir.dot(prev)));
+        if (change > maxTurn) dir.lerp(prev, 1 - maxTurn / change).normalize();
+      }
+      prev.copy(dir);
       pos.addScaledVector(dir, step);
-      const zmin = S.heightAt(pos.x, pos.y) + r * 0.82;
-      if (pos.z < zmin) pos.z = zmin;
     }
     this.points = pts;
     return { pts, radii, us };
@@ -163,7 +193,8 @@ export class Worm {
   rebuild() {
     const { pts, radii, us } = this.computePath();
     const old = this.mesh.geometry;
-    this.mesh.geometry = buildTube(pts, radii, us, { capRoot: !this.attached, capTip: true });
+    this.mesh.geometry = buildTube(pts, radii, us, { capRoot: !this.attached || !!this.held, capTip: true,
+      radial: this.kind === 'hard' ? 6 : this.detail > 1 ? 8 : RADIAL });
     old.dispose();
     if (this.hair) this.rebuildHair(pts);
   }
@@ -171,7 +202,8 @@ export class Worm {
   rebuildHair(pts) {
     // 피지 중심을 따라 박혀 있다가 끝에서 삐져나온 털
     const hp = [];
-    const root = pts[0].clone(); root.z -= 0.06;
+    const root = pts[0].clone();
+    root.addScaledVector(_v.subVectors(pts[1], pts[0]).normalize(), -0.012);
     hp.push(root);
     for (let i = 0; i < pts.length; i += 2) hp.push(pts[i].clone());
     const last = pts[pts.length - 1], prev = pts[Math.max(0, pts.length - 3)];
@@ -239,7 +271,7 @@ export class Worm {
     }
   }
 
-  lengthMM() { return this.L * 6; }
+  lengthMM() { return this.L * 9; }
 
   dispose() {
     this.mesh.geometry.dispose();
@@ -263,6 +295,7 @@ export function makeHairStub(surface, x, y, angle, material) {
   const radii = pts.map((_, i) => 0.0075 * (1 - 0.5 * i / pts.length));
   const us = pts.map((_, i) => i / (pts.length - 1));
   const m = new THREE.Mesh(buildTube(pts, radii, us, { radial: 5 }), material);
+  m.tip = pts[pts.length - 1];
   m.castShadow = true;
   return m;
 }

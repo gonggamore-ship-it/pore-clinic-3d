@@ -1,6 +1,8 @@
 // 도구 메시: 장갑 낀 손가락 2개, 압출기, 바늘, 소독솜, 물티슈, 조준 링
 import * as THREE from 'three';
 import { Spatula } from './spatula.js';
+import { Vacuum } from './vacuum.js';
+import { Tweezers } from './tweezers.js';
 
 const UP = new THREE.Vector3(0, 0, 1);
 const _q = new THREE.Quaternion(), _v = new THREE.Vector3(), _w = new THREE.Vector3();
@@ -44,6 +46,8 @@ export class Tools {
     });
 
     this.spatula = new Spatula(this.group, M.steel);
+    this.vacuum = new Vacuum(this.group, M.steel);
+    this.tweezers = new Tweezers(this.group, M.steel);
 
     // 압출기 (루프 + 목 + 손잡이)
     this.extractor = new THREE.Group();
@@ -131,6 +135,8 @@ export class Tools {
     this.fingers.forEach(f => (f.visible = name === 'finger'));
     this.spatula.group.visible = name === 'spatula';
     this.spatula.aim.visible = false;
+    this.vacuum.group.visible = name === 'vacuum';
+    this.tweezers.group.visible = name === 'tweezers';
     this.extractor.visible = name === 'extractor';
     this.needle.visible = name === 'needle';
     this.cotton.visible = name === 'cotton';
@@ -185,6 +191,10 @@ export class Tools {
         // 가장 낮은 점(지문면)이 접촉점에 오도록 배치
         f.position.set(tx - dir.x * R, ty - dir.y * R, contactZ - dir.z * R + R);
       });
+    } else if (this.tool === 'vacuum') {
+      this.vacuum.pose(S, cx, cy, s.radius, s.pressing);
+    } else if (this.tool === 'tweezers') {
+      this.tweezers.pose(dt, S, cx, cy, s.press);
     } else if (this.tool === 'spatula') {
       this.spatula.update(S, cx, cy, s.dragDir, s.pile);
     } else if (this.tool === 'extractor') {
@@ -193,7 +203,7 @@ export class Tools {
       this.extractor.quaternion.setFromUnitVectors(UP, n);
       this.extractor.rotateZ(s.axis + 0.6);
     } else if (this.tool === 'needle') {
-      const tx = s.point.x, ty = s.point.y;
+      const tx = cx, ty = cy;
       const k = Math.sin(this.poke * Math.PI);
       const dir = _v.set(0.35, -0.45, 1).normalize();
       alignY(this.needle, dir);

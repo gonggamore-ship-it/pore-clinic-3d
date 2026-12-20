@@ -92,6 +92,9 @@ export const REALISM = [
   { label: '리얼', value: 1.0 },
 ];
 
+export const SPECIAL = ['없음', '조금', '많이'].map(label => ({ label }));
+export const AIM = ['끔', '켬'].map(label => ({ label }));
+
 // 여드름 종류별 기본 성질
 export const LESION_TYPES = {
   micro:     { label: '미세 피지', kind: 'micro', needle: false, resist: 0.22 },
@@ -100,6 +103,9 @@ export const LESION_TYPES = {
   whitehead: { label: '화이트헤드', kind: 'white',   needle: true,  resist: 0.55 },
   pustule:   { label: '화농',     kind: 'pus',       needle: true,  resist: 0.60 },
   hairy:     { label: '털 피지',  kind: 'hair',      needle: false, resist: 0.50 },
+  long:      { label: '긴 피지',   kind: 'blackhead', needle: false, resist: 0.36 },
+  hard:      { label: '단단한 피지', kind: 'hard',     needle: false, resist: 0.46 },
+  buried:    { label: '묻힌 피지', kind: 'blackhead', needle: false, resist: 0.39 },
 };
 
 // 종류별로 잘 생기는 부위 (face.regions 의 키)

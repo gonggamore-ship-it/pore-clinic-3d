@@ -7,10 +7,13 @@ export class Sfx {
   }
 
   unlock() {
-    if (this.ctx) { if (this.ctx.state === 'suspended') this.ctx.resume(); return; }
+    if (this.ctx && this.ctx.state !== 'closed') { this.resume(); return; }
     const AC = window.AudioContext || window.webkitAudioContext;
     if (!AC) return;
     this.ctx = new AC();
+    this.squishNode = this.scrapeNode = this.motorNode = null;
+    this.nextCrack = this.nextSlurp = this.nextPop = 0;
+    this.resume();
     this.master = this.ctx.createGain();
     this.master.gain.value = 0.55;
     this.master.connect(this.ctx.destination);
@@ -19,6 +22,50 @@ export class Sfx {
     const d = this.noise.getChannelData(0);
     let b = 0;
     for (let i = 0; i < len; i++) { b = 0.97 * b + 0.03 * (Math.random() * 2 - 1); d[i] = b * 6; }
+  }
+
+  resume() {
+    if (this.ctx && ['suspended', 'interrupted'].includes(this.ctx.state)) {
+      this.ctx.resume().catch(() => {}); // iOS가 막으면 다음 터치에서 재시도
+    }
+  }
+
+  motor(on, power = 0, seal = 0) {
+    if (!this.ctx || (!on && !this.motorNode)) return;
+    const c = this.ctx, t = c.currentTime;
+    if (!this.motorNode) {
+      const o = c.createOscillator(), g = c.createGain();
+      o.type = 'triangle';
+      o.frequency.value = 119;
+      g.gain.value = 0;
+      o.connect(g); g.connect(this.master);
+      o.start();
+      this.motorNode = { o, g };
+    }
+    const { o, g } = this.motorNode;
+    o.frequency.setTargetAtTime(119 + 17 * power - 16 * seal, t, 0.065);
+    g.gain.setTargetAtTime(on ? 0.064 + 0.013 * power : 0, t, 0.038);
+  }
+
+  crack() {
+    if (!this.ctx || this.ctx.currentTime < (this.nextCrack || 0)) return;
+    this.nextCrack = this.ctx.currentTime + 0.18;
+    this._noise(0.095, 840, 2.2, 0.26);
+    this._noise(0.075, 465, 1.4, 0.18, 'bandpass', 0.023);
+  }
+
+  pinch() {
+    if (!this.ctx) return;
+    const c = this.ctx, t = c.currentTime;
+    for (const hz of [1860, 3070]) {
+      const o = c.createOscillator(), g = c.createGain();
+      o.frequency.value = hz;
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(0.032, t + 0.004);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.083);
+      o.connect(g); g.connect(this.master);
+      o.start(t); o.stop(t + 0.09);
+    }
   }
 
   _noise(dur, freq, q, gain, type = 'bandpass', t0 = 0) {

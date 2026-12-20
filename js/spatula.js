@@ -2,6 +2,7 @@
 import * as THREE from 'three';
 import { riseRate } from './micro.js';
 import { AttachedPieces } from './microRenderer.js';
+import { longBreak, workSpecial } from './special.js';
 
 const HALF = 0.35, DEPTH = 0.14;
 export const PILE_CAP = 150;
@@ -69,6 +70,8 @@ function leave(pr, m, c, ctx) {
   // 날에 닿기 전에 빨리 지나가면 다시 들어간다. 이미 솟은 긴 것은 짧게 끊긴다.
   if (enough && c.travel > 0.008) {
     let length = Math.min(total, raised * (1.25 - fast * 0.66));
+    if (m.type === 'long') length = longBreak(m, pr.tool, c.speed)
+      ? Math.max(c.initial, Math.min(length, total * 0.52)) : total;
     if (total - length < 0.025) length = total;
     if (c.tube !== m) c.tube.batch?.remove(c.tube);
     ctx.collect(m, length);
@@ -99,18 +102,30 @@ function sample(pr, frame, ctx, distance, dt) {
   const speed = pr.speed;
   const motion = clamp(speed / 0.19) * clamp(1 - (speed - 0.85) / 3.4);
   pr.step++;
+  if (pr.touched) for (const m of pr.touched) {
+    if (Math.hypot(m.x - x, m.y - y) > 0.41) pr.touched.delete(m);
+  }
   function contact(m) {
     if (m.state === 'done' || pr.cut.has(m) || (m.needle && !m.opened) || m.type === 'hairy') return;
     const dx = m.x - x, dy = m.y - y;
     const side = (dx * f.y - dy * f.x) / n.z;
     const ahead = (dy * w.x - dx * w.y) / n.z;
     if (Math.abs(side) > HALF || ahead < 0 || ahead > DEPTH || ctx.covered(m)) return;
+    if (m.special && !workSpecial(m, pr, dt, ctx)) return;
+    if (m.type === 'hard') {
+      const length = availableLength(m);
+      ctx.collect(m, length);
+      pr.pile.add(m, length, side);
+      pr.cut.add(m);
+      pr.pops++;
+      return;
+    }
     let c = pr.contacts.get(m);
     const rate = riseRate(m, pr.pressure, ctx.heat, 0.65 * Math.abs(side) / HALF);
     if (!c && (!rate || !motion)) return;
     if (!c) {
       const micro = m.type === 'micro';
-      const initial = micro ? m.extracted : (m.continuation?.chunk || 0);
+      const initial = micro ? m.extracted : (m.continuation?.chunk || m.remnant?.extracted || 0);
       const tube = micro ? m : { ...m, dark: m.dark || 0.2, extracted: initial, settle: 0, curl: 0 };
       if (m.continuation) m.continuation.worm.group.visible = false;
       if (m.remnant?.batch) m.remnant.batch.remove(m.remnant);
@@ -124,7 +139,7 @@ function sample(pr, frame, ctx, distance, dt) {
     c.ahead = ahead;
     c.travel += distance;
     if (distance) c.speed = speed;
-    const boost = m.type === 'blackhead' || m.type === 'filament' ? 1.5 : 1;
+    const boost = m.type === 'long' ? 3 : m.type === 'blackhead' || m.type === 'filament' ? 1.5 : 1;
     c.tube.extracted = Math.min(availableLength(m), c.tube.extracted + dt * motion * rate * 4.6 * boost);
   }
   ctx.field.nearby(x, y, 0.38, contact);

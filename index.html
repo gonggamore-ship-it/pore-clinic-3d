@@ -20,6 +20,7 @@
 <body>
 <div id="app">
   <canvas id="c"></canvas>
+  <div id="touch-aim" class="hidden" aria-hidden="true"></div>
   <div class="vignette"></div>
 
   <div id="loading" class="loading">
@@ -36,8 +37,8 @@
       <button id="btn-start" class="btn primary big">시작</button>
       <p class="tiny">
         타월을 치우고 코를 꾹 누르면 피지가 한꺼번에 쏙!<br>
-        9 코로 · 0 전체 · 휠로 확대 · 오른쪽 드래그로 이동<br>
-        「돌려 보기」로 옆면까지 · 두 손가락으로 이동과 확대
+        한 손가락으로 도구 사용 · 두 손가락으로 이동과 확대<br>
+        「돌려 보기」로 옆면까지 · N 코로 · 0 전체
       </p>
     </div>
   </section>
@@ -57,7 +58,10 @@
       </div>
       <div class="row"><span>피지 길이</span><div class="seg" id="seg-amount"></div></div>
       <div class="row"><span>화이트헤드·화농</span><div class="seg" id="seg-white"></div></div>
+      <div class="row"><span>특이한 피지</span><div class="seg" id="seg-special"></div></div>
       <div class="row"><span>표현</span><div class="seg" id="seg-real"></div></div>
+      <div class="row"><span>화질 <small class="note" id="quality-note"></small></span><div class="seg" id="seg-quality"></div></div>
+      <div class="row"><span>손가락 위로 조준</span><div class="seg" id="seg-aim"></div></div>
       <button id="btn-towel" class="btn primary wide">스팀 타월 올리기</button>
     </div>
   </section>
@@ -72,20 +76,31 @@
       </div>
       <div class="view-buttons">
         <button id="btn-orbit" class="btn ghost" aria-pressed="false" title="드래그로 시점 돌리기 (Alt 또는 Shift + 드래그)">돌려 보기</button>
-        <button id="btn-nose" class="btn ghost" title="코로 돌아가기 (9)">코로</button>
+        <button id="btn-nose" class="btn ghost" title="코로 돌아가기 (N)">코로</button>
         <button id="btn-full" class="btn ghost" title="얼굴 전체 보기 (0)">전체</button>
       </div>
       <button id="btn-finish" class="btn ghost">완성</button>
-      <div id="hud-record" class="pill hidden" role="status"></div>
     </div>
 
-    <div id="hud-strip" class="pill hidden" role="status"></div>
+    <div class="notices">
+      <div id="hud-record" class="pill hidden" role="status"></div>
+      <div id="hud-strip" class="pill hidden" role="status"></div>
+      <div id="toast" class="toast" role="status"></div>
+    </div>
     <div id="towel-panel" class="towel-panel hidden">
       <p id="towel-text">따끈한 스팀으로 모공을 여는 중…</p>
       <button id="btn-towel-off" class="btn primary" disabled>타월 치우기</button>
     </div>
 
-    <nav class="toolbar" id="toolbar">
+    <div class="tool-dock">
+    <div id="vacuum-panel" class="hidden">
+      <div class="vacuum-options">
+        <div><span>노즐</span><div class="seg" id="seg-nozzle" aria-label="노즐 크기"></div></div>
+        <div><span>흡입</span><div class="seg" id="seg-power" aria-label="흡입 세기"></div></div>
+      </div>
+      <button id="btn-bin" class="btn ghost">모은 피지 보기 <b id="bin-count">0개</b></button>
+    </div>
+    <nav class="toolbar" id="toolbar" aria-label="시술 도구">
       <button class="tool active" data-tool="finger" title="손가락 (1)">
         <svg viewBox="0 0 24 24"><path d="M8 21v-6.5L5.6 12a1.6 1.6 0 0 1 2.3-2.3L9 10.8V4.5a1.5 1.5 0 0 1 3 0V10m0-1.5a1.5 1.5 0 0 1 3 0V11m0-1a1.5 1.5 0 0 1 3 0v1.5m0-.5a1.5 1.5 0 0 1 3 0V16a5 5 0 0 1-5 5h-3"/></svg>
         <span>손가락</span></button>
@@ -95,32 +110,39 @@
       <button class="tool" data-tool="extractor" title="압출기 (3)">
         <svg viewBox="0 0 24 24"><circle cx="6" cy="6" r="3"/><path d="M8.2 8.2 20 20"/></svg>
         <span>압출기</span></button>
-      <button class="tool" data-tool="strip" title="모공 팩 (4)">
+      <button class="tool" data-tool="vacuum" title="흡입기 (4)">
+        <svg viewBox="0 0 24 24"><path d="m8 14 9-10a2.7 2.7 0 0 1 4 3.6L11 17M8 14l3 3-2 3-5-5zM13 9l3 3m-6 0 3 3"/><ellipse cx="6" cy="18" rx="4.6" ry="1.9" transform="rotate(45 6 18)"/></svg>
+        <span>흡입기</span></button>
+      <button class="tool" data-tool="tweezers" title="핀셋 (5)">
+        <svg viewBox="0 0 24 24"><path d="m3 16 3-1L17 4a2.2 2.2 0 0 1 3.2 3L10 20l-3 1M6 15l12-9-8 14"/></svg>
+        <span>핀셋</span></button>
+      <button class="tool" data-tool="strip" title="모공 팩 (6)">
         <svg viewBox="0 0 24 24"><path d="M2 11q0-2 2-2c4 0 4-4 8-4s4 4 8 4q2 0 2 2v5q0 2-2 2c-3 0-4-2-8-2s-5 2-8 2q-2 0-2-2z"/><path d="M12 9v3"/></svg>
         <span>모공 팩</span></button>
-      <button class="tool" data-tool="needle" title="바늘 (5)">
+      <button class="tool" data-tool="needle" title="바늘 (7)">
         <svg viewBox="0 0 24 24"><path d="M3 21 14 10"/><path d="m13 7 4 4"/><path d="M15.5 8.5 20 4"/></svg>
         <span>바늘</span></button>
-      <button class="tool" data-tool="cotton" title="소독솜 (6)">
+      <button class="tool" data-tool="cotton" title="소독솜 (8)">
         <svg viewBox="0 0 24 24"><ellipse cx="12" cy="13" rx="8" ry="5"/><path d="M7 11c1.5-1 3-1 5 0s3.5 1 5 0"/></svg>
         <span>소독솜</span></button>
-      <button class="tool" data-tool="wipe" title="물티슈 (7)">
+      <button class="tool" data-tool="wipe" title="물티슈 (9)">
         <svg viewBox="0 0 24 24"><path d="M4 7c3-2 5 2 8 0s5 2 8 0v11c-3 2-5-2-8 0s-5-2-8 0z"/></svg>
         <span>물티슈</span></button>
       <button class="tool" data-action="towel" title="스팀 타월 다시 올리기">
         <svg viewBox="0 0 24 24"><rect x="4" y="9" width="16" height="10" rx="2"/><path d="M8 6c0-1 1-1 1-2M12 6c0-1 1-1 1-2M16 6c0-1 1-1 1-2"/></svg>
         <span>타월</span></button>
     </nav>
+    </div>
   </section>
 
   <section id="strip-view" class="hidden">
     <div id="strip-count" class="pill" role="status"></div>
     <div class="pill strip-controls">
-      <span>드래그로 돌리기 · 휠이나 두 손가락으로 확대</span>
+      <span>끌어서 돌리기 · 두 손가락이나 휠로 확대</span>
+      <button id="btn-bin-empty" class="btn ghost hidden">비우기</button>
       <button id="btn-strip-close" class="btn primary">닫기</button>
     </div>
   </section>
-  <div id="toast" class="toast"></div>
 
   <!-- 공유 이미지 미리보기 (다운로드가 막힌 환경에서도 우클릭/길게 눌러 저장) -->
   <div id="share-modal" class="screen hidden">
@@ -137,8 +159,8 @@
       <div class="badge" id="res-customer">손님</div>
       <h2>시술 완료!</h2>
       <div class="ba">
-        <figure><img id="img-before" alt="시술 전"><figcaption>BEFORE</figcaption></figure>
-        <figure><img id="img-after" alt="시술 후"><figcaption>AFTER</figcaption></figure>
+        <figure><img id="img-before" alt="시술 전"><figcaption>시술 전</figcaption></figure>
+        <figure><img id="img-after" alt="시술 후"><figcaption>시술 후</figcaption></figure>
       </div>
       <div class="stats" id="stats"></div>
       <p class="rank" id="rank"></p>

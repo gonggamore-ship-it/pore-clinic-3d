@@ -72,6 +72,7 @@ export class SkinSurface {
         idx.push(a, c, b, c, d, b);
       }
     }
+    if (this.base0) this.geometry.dispose(); // 이전 손님의 인덱스 GPU 버퍼까지 반환
     this.geometry.setIndex(new THREE.BufferAttribute(new Uint32Array(idx), 1));
     this.base0 = base.slice();
     this.dyn.fill(0);

@@ -522,7 +522,8 @@ const skinEdits = [
     #endif
     // One shape fetch. Screen derivatives below give us the matching relief
     // without sampling four neighbours. Keep this neutral when no bake exists.
-    vec3 smShape = smHasShape ? texture2D(smShapeMap,vMapUv).rgb : vec3(1.,.5,0.);
+    vec4 smRelief = smHasShape ? texture2D(smShapeMap,vMapUv) : vec4(1.,.5,0.,1.);
+    vec3 smShape = smRelief.rgb;
     float smAO = 1.-smShape.r;
     float smCrease = max(0.,1.-2.*smShape.g);
     float smRidge = max(0.,2.*(smShape.g-128./255.));
@@ -624,11 +625,14 @@ const skinEdits = [
     vec3 pink = skinTone*vec3(1.05,.54,.59)+vec3(.075,.009,.012);
     vec3 inflamed = mix(pink,skinTone*vec3(.93,.19,.21)+vec3(.084,.006,.009),smRealism);
     // The stamp already has a smooth shoulder. Keep pigment visible through it.
-    skinTone = mix(skinTone,inflamed,irritation*(1.-.72*head));
+    // 붉은 기가 쌓여도 물감 원판처럼 포화되지 않게: 완만하게 차오르고 최대 약 60%
+    float smIrr = .62*(1.-exp(-1.7*irritation));
+    skinTone = mix(skinTone,inflamed,smIrr*(1.-.72*head));
     float smHalo = smoothstep(.015,.15,head)*(1.-smoothstep(.15,.44,head));
     skinTone = mix(skinTone,pink,.44*smHalo);
     vec3 cream = mix(vec3(.95,.86,.7),vec3(.94,.81,.51),smRealism);
     skinTone = mix(skinTone,cream,.94*smoothstep(.1,.88,head));
+    skinTone = mix(skinTone,skinTone*vec3(.24,.46,.69)+vec3(.006,.011,.024),1.-smRelief.a);
     // The wider, weaker comedo stamp stains the pore without polishing it.
     skinTone = mix(skinTone,vec3(.105,.078,.063),min(.62,1.55*plug));
     skinTone = mix(skinTone,vec3(.0232,.0152,.011),core);
