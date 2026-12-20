@@ -4,6 +4,7 @@
 export const CUSTOMERS = [
   {
     id: 'minsu', name: '민수', role: '고3 수험생', zone: 'nose', zoneLabel: '코',
+    micro: { density: 1.12, black: 0.88, girth: 1 },
     preset: 'medium', seed: 11, swatch: '#d8a98a',
     line: '“시험 끝나고 거울 봤더니 코가 깨알 같아요…”',
     mix: { blackhead: 30, filament: 10, whitehead: 6, pustule: 3, hairy: 1 },
@@ -15,6 +16,7 @@ export const CUSTOMERS = [
   },
   {
     id: 'jiwon', name: '지원', role: '야근 디자이너', zone: 'cheek', zoneLabel: '볼',
+    micro: { density: 0.74, black: 0.32, girth: 0.85 },
     preset: 'light', seed: 23, swatch: '#efc4aa',
     line: '“마감 때마다 볼에 좁쌀이 오톨도톨 올라와요.”',
     mix: { blackhead: 10, filament: 7, whitehead: 12, pustule: 6, hairy: 0 },
@@ -27,6 +29,7 @@ export const CUSTOMERS = [
   },
   {
     id: 'taeo', name: '태오', role: '축구부 주장', zone: 'forehead', zoneLabel: '이마',
+    micro: { density: 1, black: 0.68, girth: 1 },
     preset: 'tan', seed: 37, swatch: '#bf8a63',
     line: '“헤어밴드 자국에 땀이 차서 이마가 난리예요.”',
     mix: { blackhead: 16, filament: 8, whitehead: 7, pustule: 7, hairy: 1 },
@@ -38,6 +41,7 @@ export const CUSTOMERS = [
   },
   {
     id: 'daniel', name: '다니엘', role: '헬스 트레이너', zone: 'chin', zoneLabel: '턱',
+    micro: { density: 1.06, black: 0.91, girth: 1.28 },
     preset: 'deep', seed: 41, swatch: '#7d4f34',
     line: '“면도만 하면 턱에 털 박힌 피지가 생겨요.”',
     mix: { blackhead: 14, filament: 6, whitehead: 4, pustule: 5, hairy: 9 },
@@ -49,24 +53,38 @@ export const CUSTOMERS = [
   },
 ];
 
-// 난이도가 높을수록 여드름이 많고, 단단하고(resist), 피부가 빨리 식는다(cool 초)
-export const DIFFICULTY = [
-  { label: '쉬움', total: 14, needle: 0.6, resist: 0.85, cool: 170 },
-  { label: '보통', total: 30, needle: 1.0, resist: 1.0, cool: 110 },
-  { label: '어려움', total: 55, needle: 1.35, resist: 1.12, cool: 80 },
-  { label: '지옥', total: 95, needle: 1.7, resist: 1.25, cool: 60 },
+export const COOL_SECONDS = 110;
+export const DENSITY = [
+  { label: '적게', count: 150, large: 6 },
+  { label: '보통', count: 450, large: 10 },
+  { label: '많이', count: 1000, large: 14 },
+  { label: '빽빽', count: 2000, large: 18 },
 ];
 
+export const microCount = (cust, level) => Math.round(DENSITY[level].count * cust.micro.density);
+
+export function largeCounts(cust, level, whiteIdx) {
+  const m = cust.mix;
+  const plugs = Math.max(5, Math.min(20, Math.round(DENSITY[level].large * cust.micro.density)));
+  const blackhead = Math.round(plugs * m.blackhead / (m.blackhead + m.filament));
+  const share = (m.whitehead + m.pustule) / (m.whitehead + m.pustule + m.blackhead + m.filament);
+  const { min, max } = WHITE[whiteIdx];
+  const inflamed = Math.round(min + (max - min) * Math.min(1, Math.max(0, (share - 0.18) / 0.33)));
+  const whitehead = Math.round(inflamed * m.whitehead / (m.whitehead + m.pustule));
+  const hairy = Math.round(plugs * m.hairy / (m.blackhead + m.filament));
+  return { blackhead, filament: plugs - blackhead, whitehead, pustule: inflamed - whitehead, hairy };
+}
+
 export const AMOUNT = [
-  { label: '적게', mul: 0.6, len: 0.75 },
-  { label: '보통', mul: 1.0, len: 1.0 },
-  { label: '많이', mul: 1.5, len: 1.35 },
+  { label: '적게', len: 0.75 },
+  { label: '보통', len: 1.0 },
+  { label: '많이', len: 1.35 },
 ];
 
 export const WHITE = [
-  { label: '없음', mul: 0 },
-  { label: '조금', mul: 1 },
-  { label: '많이', mul: 2 },
+  { label: '없음', min: 0, max: 0 },
+  { label: '조금', min: 4, max: 8 },
+  { label: '많이', min: 12, max: 20 },
 ];
 
 export const REALISM = [
@@ -76,6 +94,7 @@ export const REALISM = [
 
 // 여드름 종류별 기본 성질
 export const LESION_TYPES = {
+  micro:     { label: '미세 피지', kind: 'micro', needle: false, resist: 0.22 },
   blackhead: { label: '블랙헤드', kind: 'blackhead', needle: false, resist: 0.45 },
   filament:  { label: '피지',     kind: 'white',     needle: false, resist: 0.35 },
   whitehead: { label: '화이트헤드', kind: 'white',   needle: true,  resist: 0.55 },

@@ -1,7 +1,7 @@
 /*
  * Pass 5B API (compatible with Pass 3)
  * createSkinSmartMaterial(renderer, options) returns
- * { material, stamp, update, setGlobal, setFace, dispose }. Call update(dt)
+ * { material, stamp, clearMasks, update, setGlobal, setFace, dispose }. Call update(dt)
  * before rendering to flush stamps. unitMM defaults to 6, detailSize to 1024,
  * maskSize to 2048. For a face use worldSize: 25, unitMM: 9.
  * Linear featureMap (lip/brow/dark/beard), zoneMap (oil/flush/orbital/pore
@@ -307,6 +307,18 @@ function maskPainter(renderer,size) {
   const moisture = new Float32Array(size*size*2);
   const active = new Set();
   const tile = 32;
+  // Re-population is a byte clear, not eight full-size radial brush strokes.
+  const painted = [false, false];
+  function clearMasks() {
+    for (let i=0; i<2; i++) {
+      if (!painted[i]) continue;
+      data[i].fill(0);
+      if (i === 1) { moisture.fill(0); active.clear(); }
+      mark(i,0,0);
+      mark(i,size-1,size-1);
+      painted[i] = false;
+    }
+  }
   function stamp(u,v,radius,values,mode='max') {
     if (!(radius > 0)) return;
     const cx = u*size-.5, cy = v*size-.5, r = radius*size;
@@ -316,6 +328,7 @@ function maskPainter(renderer,size) {
       const id = channels.indexOf(key);
       if (id < 0) continue;
       const layer = id >> 2, ch = id & 3, bytes = data[layer];
+      painted[layer] = true;
       const fading = id === 4 || id === 5;
       const val = 255*clamp(values[key]);
       for (let y=bottom; y<=top; y++) {
@@ -384,7 +397,7 @@ function maskPainter(renderer,size) {
       rect.makeEmpty();
     }
   }
-  return { maps, stamp, update };
+  return { maps, stamp, update, clearMasks };
 }
 
 // Apply dependent edits atomically. An unfamiliar shader keeps its original
@@ -657,7 +670,8 @@ const skinEdits = [
     smFold *= .092/(1.+.30*length(smFold));
     normal = normalize(normal-vec3((smFold+.19*smBrowGrad)*(1.-smCover),0.));
     // The crown slopes outward and the crater slopes inward.
-    vec2 smCrown = vec2(dFdx(head),dFdy(head))/max(.001,smPixel);
+    float smCap = head + .13*plug;
+    vec2 smCrown = vec2(dFdx(smCap),dFdy(smCap))/max(.001,smPixel);
     vec2 grad = vec2(dFdx(crater),dFdy(crater));
     normal = normalize(mix(normal,smSmoothNormal,min(.94,.64*head+.24*film+.62*core+.32*wax))
                      + vec3(.34*grad/max(.04,length(grad))-.26*smCrown,0.));
@@ -711,7 +725,7 @@ export function createSkinSmartMaterial(renderer, options = {}) {
   const skin = typeof preset === 'string' ? SKIN_PRESETS[preset] || SKIN_PRESETS.medium : preset;
   const span = worldSize*unitMM;
   const { fields, normals, detail } = bake(renderer,skin,seed,textureSize,span,detailSize);
-  const { maps,stamp,update } = maskPainter(renderer,maskSize);
+  const { maps,stamp,update,clearMasks } = maskPainter(renderer,maskSize);
   const material = new THREE.MeshPhysicalMaterial({
     map: fields.textures[0], normalMap: normals.texture, normalScale: new THREE.Vector2(1.12,1.12),
     roughnessMap: fields.textures[1], roughness: 1, specularIntensity: .51,
@@ -775,7 +789,7 @@ export function createSkinSmartMaterial(renderer, options = {}) {
     detail.dispose();
     maps.forEach(t => t.dispose());
   }
-  return { material,stamp,setGlobal,setFace,update,dispose };
+  return { material,stamp,clearMasks,setGlobal,setFace,update,dispose };
 }
 
 const sebumCache = new Map();

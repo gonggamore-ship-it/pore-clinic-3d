@@ -6,10 +6,12 @@ import { SkinSurface } from './surface.js';
 import { LAYOUT, faceParams, buildFace, buildHeadWrap, buildGown, buildPillow } from './face.js';
 import { buildHair } from './hair.js';
 import { Worm, makeHairStub } from './sebum.js';
-import { Tools } from './tools.js';
+import { Tools, fingerSpread } from './tools.js';
 import { Towel } from './towel.js';
 import { Sfx } from './audio.js';
-import { CUSTOMERS, DIFFICULTY, AMOUNT, WHITE, REALISM, LESION_TYPES, PREFER } from './data.js';
+import { CUSTOMERS, DENSITY, COOL_SECONDS, AMOUNT, WHITE, REALISM, LESION_TYPES, PREFER, microCount, largeCounts } from './data.js';
+import { populateMicro, squeezeArea, startSqueeze, advanceSqueeze } from './micro.js';
+import { MicroRenderer } from './microRenderer.js';
 
 const $ = id => document.getElementById(id);
 const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
@@ -97,6 +99,7 @@ scene.add(pillow.mesh);
 const tools = new Tools(scene, surface, M);
 const towel = new Towel(scene, surface, M.towel);
 const sfx = new Sfx();
+const microRenderer = new MicroRenderer(scene, surface);
 const wormGroup = new THREE.Group();
 scene.add(wormGroup);
 const stubGroup = new THREE.Group();
@@ -105,8 +108,8 @@ scene.add(stubGroup);
 // ---------------------------------------------------------------- 상태
 const G = {
   phase: 'loading',
-  custIdx: 0, diffIdx: 1, amountIdx: 1, whiteIdx: 1, realIdx: 1,
-  lesions: [], worms: [],
+  custIdx: 0, densityIdx: 1, amountIdx: 1, whiteIdx: 1, realIdx: 1,
+  lesions: [], worms: [], micro: null, orbit: false,
   heat: 0, steam: 0,
   tool: 'finger',
   press: null,
@@ -122,7 +125,8 @@ const G = {
 // ---------------------------------------------------------------- 카메라
 // 얼굴 전체(머리 타월 포함)가 들어오는 상자
 const FACE_BOX = { cx: 0, cy: -0.6, w: 17.0, h: 25.0 };
-const CAM = { x: 0, y: -0.6, dist: 40, tx: 0, ty: -0.6, tdist: 40, focus: 5 };
+const CAM = { x: 0, y: -0.6, dist: 40, tx: 0, ty: -0.6, tdist: 40, focus: 5,
+  yaw: 0, pitch: 0, tyaw: 0, tpitch: 0, view: 'full' };
 const CAM_MIN = 2.6;
 let CAM_MAX = 42;
 const NEAR_WORK = 16;      // 이보다 가까우면 도구 사용, 멀면 탭 = 확대
@@ -138,19 +142,29 @@ function updateCamera(dt, snap = false) {
   CAM.x += (CAM.tx - CAM.x) * k;
   CAM.y += (CAM.ty - CAM.y) * k;
   CAM.dist += (CAM.tdist - CAM.dist) * k;
-  const zt = zoomT();
   // 가까이서는 그 지점 피부 높이, 멀리서는 얼굴 평균 높이를 바라봄
   const local = surface.inBounds(CAM.x, CAM.y) ? Math.max(0, surface.baseHeightAt(CAM.x, CAM.y)) : 0;
-  const fz = THREE.MathUtils.lerp(local, 5.2, sstep(0.2, 0.6, zt));
+  const fz = THREE.MathUtils.lerp(local, 5.2, sstep(NEAR_WORK, CAM_MAX * 0.68, CAM.dist));
   CAM.focus += (fz - CAM.focus) * (snap ? 1 : 1 - Math.exp(-dt * 5));
-  // 멀리서는 비스듬히(입체감), 가까이 갈수록 정면
-  const tilt = 0.1 + 0.16 * zt;
-  camera.position.set(CAM.x, CAM.y - CAM.dist * tilt, CAM.focus + CAM.dist);
+  CAM.yaw += (CAM.tyaw - CAM.yaw) * k;
+  CAM.pitch += (CAM.tpitch - CAM.pitch) * k;
+  placeCamera();
+}
+
+const ringOffset = new THREE.Vector3();
+function placeCamera() {
+  const yaw = THREE.MathUtils.degToRad(CAM.yaw), pitch = THREE.MathUtils.degToRad(CAM.pitch);
+  const radius = CAM.dist * Math.cos(pitch);
+  camera.position.set(CAM.x + radius * Math.sin(yaw), CAM.y - CAM.dist * Math.sin(pitch),
+    CAM.focus + radius * Math.cos(yaw));
   camera.lookAt(CAM.x, CAM.y, CAM.focus);
-  ringLight.position.copy(camera.position).add(new THREE.Vector3(0.6, 1.2, 0));
+  camera.updateMatrixWorld();
+  ringOffset.set(0.6, 1.2, 0).applyQuaternion(camera.quaternion);
+  ringLight.position.copy(camera.position).add(ringOffset);
   ringLight.target.position.set(CAM.x, CAM.y, CAM.focus);
-  const half = CAM.dist * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * Math.max(1, camera.aspect) * 1.2;
-  fitShadow(CAM.x, CAM.y, CAM.focus, half);
+  // 공전 시에도 보이는 네 모서리까지 포함하는 대각선 범위.
+  const half = CAM.dist * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * Math.hypot(1, camera.aspect);
+  fitShadow(CAM.x, CAM.y, CAM.focus, half + 0.6);
 }
 function clampCam() {
   CAM_MAX = fullDist();
@@ -164,32 +178,75 @@ function clampCam() {
   CAM.ty = clamp(CAM.ty, FACE_BOX.cy - limY, FACE_BOX.cy + limY * 0.85);
 }
 function resetCamera(snap) {
+  CAM.view = 'full';
+  CAM.tyaw = CAM.tpitch = 0;
   CAM_MAX = fullDist();
   CAM.tx = FACE_BOX.cx; CAM.ty = FACE_BOX.cy; CAM.tdist = CAM_MAX;
-  if (snap) { CAM.x = CAM.tx; CAM.y = CAM.ty; CAM.dist = CAM.tdist; CAM.focus = 5.2; updateCamera(0, true); }
+  if (snap) updateCamera(0, true);
+}
+
+// 양쪽 콧볼 경계와 중앙 피부 높이 차이까지 반영해 화면 폭을 정한다.
+function noseCamera(snap = false) {
+  const P = face.P, wing = P.alarW * P.alarFlare;
+  const y = P.yTip + 0.12;
+  const edge = side => {
+    let x = P.noseW * 0.6;
+    while (x < wing + 0.55 && face.regions(side * x, y).nose > 0.008) x += 0.025;
+    return side * (x + 0.17);
+  };
+  const left = edge(-1), right = edge(1);
+  CAM.view = 'nose';
+  CAM.tyaw = CAM.tpitch = 0;
+  CAM.tx = (left + right) / 2;
+  const eye = P.eyeY - 0.5, lip = P.mouthY + 0.69 * P.lipFull;
+  const wide = sstep(1, 1.9, camera.aspect);
+  CAM.ty = THREE.MathUtils.lerp((eye + lip) * 0.5 - 0.13, P.yTip + 0.12, wide);
+  const depth = surface.baseHeightAt(CAM.tx, CAM.ty)
+    - (surface.baseHeightAt(left, y) + surface.baseHeightAt(right, y)) * 0.5;
+  const scale = 2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+  const across = (right - left) / (0.7 * scale * camera.aspect) - depth;
+  // 가로로 긴 화면에서는 코끝과 양쪽 주름이 잘리지 않도록 최소 높이 확보.
+  // 감은 눈 아래쪽부터 윗입술까지 들어오게(넓은 화면 기준). 세로 화면은 코 폭 기준이 우선.
+  const minHeight = Math.max(1.54 + 0.16 * P.noseH, (eye - lip) * 0.85);
+  CAM.tdist = clamp(Math.max(across, minHeight / scale), CAM_MIN, NEAR_WORK - 0.5);
+  if (snap) updateCamera(0, true);
 }
 // 설정 시트가 화면 아래를 가리므로 얼굴을 위쪽에 작게
 function setupCamera() {
+  CAM.view = 'setup';
+  CAM.tyaw = CAM.tpitch = 0;
   const sheet = $('scr-setup').querySelector('.sheet-inner');
+  if (window.matchMedia('(max-height: 620px) and (orientation: landscape)').matches) {
+    CAM.tdist = fullDist({ w: 14 / 0.44, h: 22 });
+    CAM.tx = CAM.tdist * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * camera.aspect * 0.54;
+    CAM.ty = -1.25;
+    return;
+  }
   const frac = clamp(1 - (sheet ? sheet.getBoundingClientRect().height + 24 : 380) / window.innerHeight, 0.35, 0.9);
-  const vis = FACE_BOX.h / frac;
+  const vis = 19.5 / frac;
   const t = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * 2;
   CAM.tdist = Math.max(vis / t, FACE_BOX.w / (t * camera.aspect));
   const visH = CAM.tdist * t;
   CAM.tx = FACE_BOX.cx;
   CAM.ty = FACE_BOX.cy - (0.5 - frac / 2) * visH;
 }
-function zoomTo(x, y, d) { CAM.tx = x; CAM.ty = y; CAM.tdist = d; clampCam(); }
+function zoomTo(x, y, d) { CAM.view = 'custom'; CAM.tx = x; CAM.ty = y; CAM.tdist = d; clampCam(); }
 
 function resize() {
   const w = window.innerWidth, h = window.innerHeight;
   renderer.setSize(w, h, false);
   camera.aspect = w / h;
-  camera.fov = w < h ? 42 : 32;
+  // 폭이 좁은 휴대폰에서도 큰 코가 작업 거리 밖으로 밀리지 않게 한다.
+  camera.fov = w < h ? clamp(2 * Math.atan(0.211 / camera.aspect) * 180 / Math.PI, 42, 60) : 32;
   camera.updateProjectionMatrix();
   CAM_MAX = fullDist();
   if (G.phase === 'setup') setupCamera();
-  else if (CAM.tdist > CAM_MAX) CAM.tdist = CAM_MAX;
+  else if (CAM.view === 'nose' && face) {
+    const { tyaw, tpitch } = CAM;
+    noseCamera();
+    Object.assign(CAM, { tyaw, tpitch });
+  } else if (CAM.view === 'full') CAM.tdist = CAM_MAX;
+  else clampCam();
 }
 window.addEventListener('resize', resize);
 resize();
@@ -251,40 +308,29 @@ async function buildCustomer(force = false) {
 }
 
 function clearLesions() {
+  microRenderer.clear();
+  G.micro = null;
+  G.lastDyn = G.releaseDyn = null;
+  clearTimeout(G.recordTimer);
+  $('hud-record').classList.add('hidden');
   for (const w of G.worms) { wormGroup.remove(w.group); w.dispose(); }
   G.worms = [];
   for (const l of G.lesions) if (l.stub) { stubGroup.remove(l.stub); l.stub.geometry.dispose(); }
   G.lesions = [];
 }
 
-function resetMasks() {
-  skin.stamp(0.5, 0.5, 2.3, { redness: 0, pus: 0, comedo: 0, open: 0, wet: 0, disinfect: 0, blood: 0, smear: 0 }, 'set');
-}
-
 function populate() {
   const cust = CUSTOMERS[G.custIdx];
-  const diff = DIFFICULTY[G.diffIdx], amount = AMOUNT[G.amountIdx], white = WHITE[G.whiteIdx];
+  const amount = AMOUNT[G.amountIdx];
   clearLesions();
   surface.restore();
-  resetMasks();
+  skin.clearMasks();
   skin.setGlobal({ heat: 0, steam: 0, realism: REALISM[G.realIdx].value });
   G.heat = 0; G.steam = 0;
 
-  const rand = mulberry(cust.seed * 977 + G.diffIdx * 131 + G.amountIdx * 31 + G.whiteIdx * 7 + G.seedBump * 13);
-  // 종류별 개수 = 난이도 총량 × 손님 비율 (바늘형은 설정·난이도로 가감)
-  const mix = { ...cust.mix };
-  mix.whitehead *= white.mul * diff.needle;
-  mix.pustule *= white.mul * diff.needle;
-  if (face.P.stubble < 0.2) mix.hairy = Math.min(mix.hairy, 1);
-  const types = Object.keys(mix).filter(t => mix[t] > 0);
-  const sum = types.reduce((a, t) => a + mix[t], 0);
-  const total = diff.total;
-  const counts = { blackhead: 0, filament: 0, whitehead: 0, pustule: 0, hairy: 0 };
-  let assigned = 0;
-  for (const t of types) { counts[t] = Math.floor((total * mix[t]) / sum); assigned += counts[t]; }
-  const order = types.slice().sort((a, b) => mix[b] - mix[a]);
-  for (let i = 0; assigned < total && order.length; i++) { counts[order[i % order.length]]++; assigned++; }
-
+  const seed = cust.seed * 977 + G.seedBump * 13;
+  const rand = mulberry(seed + G.densityIdx * 131 + G.whiteIdx * 7);
+  const counts = largeCounts(cust, G.densityIdx, G.whiteIdx);
   const focusKey = cust.zone;
   const spacing = { pustule: 0.5, whitehead: 0.36, hairy: 0.3, filament: 0.25, blackhead: 0.21 };
   const list = [];
@@ -303,24 +349,32 @@ function populate() {
         if (rand() * 2.6 > w) continue;
         const sp = spacing[type];
         if (list.some(o => Math.abs(o.x - x) < 0.6 && Math.hypot(o.x - x, o.y - y) < Math.max(sp, spacing[o.type]))) continue;
-        list.push(makeLesion(type, x, y, rand, amount, diff));
+        list.push(makeLesion(type, x, y, rand, amount));
         break;
       }
     }
   }
   G.lesions = list;
   for (const l of list) paintLesion(l);
+  G.micro = populateMicro(face, faceMaps.zoneMap, list, cust, G.densityIdx, amount.len, mulberry(seed + 515));
+  // stamp는 CPU에서 사각형만 누적한다. 전체 업로드는 다음 skin.update() 한 번.
+  for (const m of G.micro.items) {
+    const [u, v] = uvOf(m.x, m.y);
+    // 옅은 갈색 번짐 + 진한 심 (경계가 딱 떨어지는 검은 원이 되지 않게)
+    skin.stamp(u, v, m.stampR * 1.75 / SKIN_SIZE, { comedo: m.dark * 0.27 });
+    skin.stamp(u, v, m.stampR / SKIN_SIZE, { comedo: m.dark });
+  }
   surface.commit();
   G.stats = {
-    total: list.length, done: 0, worms: 0, wiped: 0, longest: 0, totalLen: 0,
+    total: list.length + G.micro.items.length, done: 0, microDone: 0, worms: 0, wiped: 0, longest: 0, totalLen: 0,
     irritation: 0, needle: 0, broke: 0, disinfected: 0, start: performance.now(),
   };
   updateHUD();
 }
 
-function makeLesion(type, x, y, rand, amount, diff) {
+function makeLesion(type, x, y, rand, amount) {
   const T = LESION_TYPES[type];
-  const l = { type, x, y, kind: T.kind, needle: T.needle, resist: T.resist * diff.resist, opened: !T.needle,
+  const l = { type, x, y, kind: T.kind, needle: T.needle, resist: T.resist, opened: !T.needle,
     state: 'closed', extracted: 0, disinfected: false, irritation: 0, angle: rand() * Math.PI * 2, seed: Math.floor(rand() * 1e9) };
   switch (type) {
     case 'blackhead': l.r = 0.028 + 0.016 * rand(); l.len = (0.3 + 0.65 * rand()) * amount.len; l.dark = 0.5 + 0.38 * rand(); break;
@@ -378,8 +432,33 @@ function toast(text, cls = '', ms = 1800) {
 function updateHUD() {
   const s = G.stats;
   if (!s) return;
-  $('hud-count').innerHTML = `<b>${s.done}</b> / ${s.total} 개`;
-  $('heat-bar').style.width = Math.round(G.heat * 100) + '%';
+  const left = String(s.total - s.done), done = String(s.done);
+  if ($('hud-left').textContent !== left) $('hud-left').textContent = left;
+  if ($('hud-done').textContent !== done) $('hud-done').textContent = done;
+  const width = Math.round(G.heat * 100) + '%';
+  if ($('heat-bar').style.width !== width) $('heat-bar').style.width = width;
+}
+
+function recordPiece(mm) {
+  const s = G.stats;
+  s.worms++;
+  s.totalLen += mm;
+  if (mm <= s.longest) return;
+  s.longest = mm;
+  const record = $('hud-record');
+  record.textContent = `최장 ${mm.toFixed(1)}mm`;
+  record.classList.remove('hidden');
+  clearTimeout(G.recordTimer);
+  G.recordTimer = setTimeout(() => record.classList.add('hidden'), 1800);
+}
+
+function countDone() {
+  if (++G.stats.done !== G.stats.total) return;
+  sfx.ding();
+  const round = G.stats;
+  setTimeout(() => {
+    if (G.stats === round && G.phase === 'play') toast('전부 뺐어요! 닦고 소독한 뒤 「완성」', 'good', 2600);
+  }, 900);
 }
 
 function setPhase(p) {
@@ -426,12 +505,28 @@ function buildSetupUI() {
       el.appendChild(b);
     });
   };
-  seg('seg-diff', DIFFICULTY, 'diffIdx');
-  $('diff-note').textContent = `여드름 ${DIFFICULTY[G.diffIdx].total}개`;
+  updateDensity();
   seg('seg-amount', AMOUNT, 'amountIdx');
   seg('seg-white', WHITE, 'whiteIdx');
   seg('seg-real', REALISM, 'realIdx');
 }
+
+function updateDensity() {
+  const idx = G.densityIdx, count = microCount(CUSTOMERS[G.custIdx], idx);
+  $('density').value = idx;
+  $('density-note').textContent = `약 ${count.toLocaleString('ko-KR')}개`;
+  $('density').setAttribute('aria-valuetext', `${DENSITY[idx].label}, ${$('density-note').textContent}`);
+  $('density-labels').innerHTML = DENSITY.map((d, i) =>
+    `<span class="${i === idx ? 'active' : ''}">${d.label}</span>`).join('');
+}
+
+$('density').oninput = e => {
+  const level = e.target.valueAsNumber;
+  if (level === G.densityIdx) return;
+  G.densityIdx = level;
+  updateDensity();
+  populate();
+};
 
 $('btn-start').onclick = () => {
   sfx.unlock();
@@ -442,14 +537,16 @@ $('btn-start').onclick = () => {
 
 $('btn-towel').onclick = () => {
   sfx.unlock();
+  selectTool('finger', false);
   // 시술 전 사진
   G.before = capture();
   startTowel();
 };
 
 function startTowel() {
+  setOrbit(false);
   setPhase('towel');
-  resetCamera(false);
+  noseCamera();
   if (towel.support) towel.setSupport(towel.support); // 이번 판 여드름 높이로 다시 계산
   towel.drop();
   sfx.towel();
@@ -465,7 +562,7 @@ $('btn-towel-off').onclick = () => {
   setPhase('play');
   if (!G.hinted) {
     G.hinted = true;
-    setTimeout(() => toast('얼굴을 눌러 확대한 뒤, 모공을 꾹 누르고 기다려 보세요 👆', '', 3200), 500);
+    toast('코를 꾹 눌러 보세요 👆 「돌려 보기」로 옆면까지 볼 수 있어요', '', 3600);
   }
 };
 
@@ -477,27 +574,49 @@ document.querySelectorAll('.tool').forEach(b => {
   });
 });
 
-function selectTool(name) {
+function selectTool(name, hint = true) {
+  setOrbit(false);
   G.tool = name;
   tools.setTool(name);
   document.querySelectorAll('.tool[data-tool]').forEach(x => x.classList.toggle('active', x.dataset.tool === name));
   const tips = {
-    finger: '손가락: 모공 위를 누르고 기다리기',
-    extractor: '압출기: 블랙헤드·피지를 깔끔하게',
+    finger: '손가락으로 꾹 누르면 타원 안의 피지가 함께 나와요',
+    extractor: '고리 안의 피지를 빠르게 쏙!',
     needle: '바늘: 화이트헤드·화농을 톡 열기',
     cotton: '소독솜: 문질러서 진정·소독',
     wipe: '물티슈: 문질러서 짜낸 피지 닦기',
   };
-  toast(tips[name], '', 1400);
+  if (hint) toast(tips[name], '', 1600);
+}
+
+function setOrbit(on) {
+  cancelTouch();
+  endPress();
+  G.orbit = on;
+  G.pointer = null;
+  $('btn-orbit').setAttribute('aria-pressed', String(on));
+  canvas.style.cursor = on ? 'grab' : '';
+}
+
+function goToView(nose) {
+  setOrbit(false);
+  if (nose) noseCamera();
+  else resetCamera(false);
 }
 
 window.addEventListener('keydown', e => {
-  if (G.phase !== 'play') return;
+  if (G.phase !== 'play' && G.phase !== 'towel') return;
   const map = { '1': 'finger', '2': 'extractor', '3': 'needle', '4': 'cotton', '5': 'wipe' };
-  if (map[e.key]) selectTool(map[e.key]);
-  if (e.key === '0' || e.key === 'f') resetCamera(false);
+  if (G.phase === 'play' && map[e.key]) selectTool(map[e.key]);
+  if (e.key === '0' || e.key === 'f') goToView(false);
+  if (e.key === '9') goToView(true);
 });
-$('btn-full').onclick = () => { resetCamera(false); };
+$('btn-full').onclick = () => goToView(false);
+$('btn-nose').onclick = () => goToView(true);
+$('btn-orbit').onclick = () => {
+  setOrbit(!G.orbit);
+  toast(G.orbit ? '드래그로 돌려 보세요. 한 번 더 누르면 도구로 돌아와요' : '이제 도구를 쓸 수 있어요', '', 2000);
+};
 
 $('btn-finish').onclick = () => {
   if (G.phase !== 'play' && G.phase !== 'towel') return;
@@ -519,6 +638,7 @@ $('btn-again').onclick = async () => {
   G.seedBump++;
   await buildCustomer(false);
   buildSetupUI();
+  setOrbit(false);
   setPhase('setup');
   setupCamera();
 };
@@ -529,6 +649,17 @@ $('btn-share-close').onclick = () => $('share-modal').classList.add('hidden');
 // ---------------------------------------------------------------- 입력
 const pointers = new Map();
 let gesture = null;
+let pendingTouch = null;
+function cancelTouch() {
+  if (pendingTouch) clearTimeout(pendingTouch.timer);
+  pendingTouch = null;
+}
+function commitTouch() {
+  if (!pendingTouch) return;
+  const { point } = pendingTouch;
+  cancelTouch();
+  if (G.phase === 'play' && pointers.size === 1 && !gesture) beginPress(point);
+}
 const raycaster = new THREE.Raycaster();
 const ndc = new THREE.Vector2();
 
@@ -551,13 +682,24 @@ function pickOrPlane(clientX, clientY) {
 }
 
 canvas.addEventListener('pointerdown', e => {
+  if (G.phase !== 'play' && G.phase !== 'towel') return;
   sfx.unlock();
   try { canvas.setPointerCapture(e.pointerId); } catch (_) { /* 합성 이벤트 */ }
   pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, button: e.button, type: e.pointerType });
   G.touchMode = e.pointerType === 'touch';
   if (pointers.size >= 2 || e.button === 1 || e.button === 2) {
-    endPress(true);
+    cancelTouch();
+    endPress();
     beginGesture();
+    return;
+  }
+  if (G.orbit || e.altKey || e.shiftKey) {
+    G.pointer = null;
+    beginGesture();
+    gesture.orbit = true;
+    gesture.yaw = CAM.tyaw;
+    gesture.pitch = CAM.tpitch;
+    canvas.style.cursor = 'grabbing';
     return;
   }
   // 멀리서 보는 중이면: 드래그 = 이동, 탭 = 그 부위 확대
@@ -569,7 +711,9 @@ canvas.addEventListener('pointerdown', e => {
   const p = pick(e.clientX, e.clientY);
   if (!p) { beginGesture(); return; }
   G.pointer = p;
-  beginPress(p);
+  // 두 번째 손가락을 놓는 도중에 바늘이나 티슈가 먼저 닿지 않도록 한다.
+  if (G.touchMode) pendingTouch = { point: p, timer: setTimeout(commitTouch, 80) };
+  else beginPress(p);
 });
 
 canvas.addEventListener('pointermove', e => {
@@ -577,38 +721,52 @@ canvas.addEventListener('pointermove', e => {
   if (pt) { pt.x = e.clientX; pt.y = e.clientY; }
   if (gesture) { updateGesture(); return; }
   if (G.phase !== 'play') return;
+  if (G.orbit || e.altKey || e.shiftKey) { G.pointer = null; canvas.style.cursor = 'grab'; return; }
   canvas.style.cursor = isFar() ? 'zoom-in' : '';
   if (isFar()) { G.pointer = null; return; }
   if (e.pointerType === 'mouse' || pt) {
     const p = pick(e.clientX, e.clientY);
-    if (p) G.pointer = p;
+    G.pointer = p;
+    if (pendingTouch && p && Math.hypot(p.x - pendingTouch.point.x, p.y - pendingTouch.point.y) > 0.07) commitTouch();
     if (G.press && p) movePress(p);
   }
 });
 
 const endPointer = e => {
+  if (e.type === 'pointerup') commitTouch();
+  else cancelTouch();
   pointers.delete(e.pointerId);
   if (gesture) {
     const g0 = gesture;
     if (pointers.size === 0) {
       gesture = null;
-      if (g0.tap && g0.moved < 8 && performance.now() - g0.t0 < 500 && G.phase === 'play') {
+      canvas.style.cursor = G.orbit ? 'grab' : '';
+      if (e.type === 'pointerup' && g0.tap && g0.moved < 8 && performance.now() - g0.t0 < 500 && G.phase === 'play') {
         const p = pick(e.clientX, e.clientY);
         if (p) { zoomTo(p.x, p.y, Math.min(CAM.tdist, ZOOM_IN)); sfx.tick(); }
       }
     } else beginGesture();
     return;
   }
-  endPress(false);
+  endPress();
   if (e.pointerType === 'touch') G.pointer = null;
 };
 canvas.addEventListener('pointerup', endPointer);
 canvas.addEventListener('pointercancel', endPointer);
+window.addEventListener('blur', () => {
+  cancelTouch();
+  pointers.clear();
+  gesture = null;
+  G.pointer = null;
+  endPress();
+});
 canvas.addEventListener('pointerleave', e => { if (e.pointerType === 'mouse' && !pointers.size) G.pointer = null; });
 
 canvas.addEventListener('wheel', e => {
   e.preventDefault();
-  if (G.phase === 'title' || G.phase === 'result') return;
+  if (G.phase !== 'play' && G.phase !== 'towel') return;
+  CAM.view = 'custom';
+  G.pointer = null;
   const before = CAM.tdist;
   CAM_MAX = fullDist();
   CAM.tdist = clamp(CAM.tdist * Math.exp(e.deltaY * 0.0012), CAM_MIN, CAM_MAX);
@@ -633,16 +791,27 @@ function beginGesture() {
   if (!pointers.size) return;
   const st = gestureState();
   const hit = pickOrPlane(st.cx, st.cy);
+  G.pointer = null;
   gesture = { ...st, tx: CAM.tx, ty: CAM.ty, tdist: CAM.tdist, hit: hit && hit.clone(), moved: 0 };
 }
 function updateGesture() {
-  if (G.phase === 'title' || G.phase === 'result') return;
+  if (G.phase !== 'play' && G.phase !== 'towel') return;
   const st = gestureState();
   if (st.n !== gesture.n) { beginGesture(); return; }
   gesture.moved = Math.max(gesture.moved, Math.hypot(st.cx - gesture.cx, st.cy - gesture.cy));
-  const wpp = (2 * CAM.dist * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2))) / window.innerHeight;
-  let tx = gesture.tx - (st.cx - gesture.cx) * wpp;
-  let ty = gesture.ty + (st.cy - gesture.cy) * wpp;
+  const dx = st.cx - gesture.cx, dy = st.cy - gesture.cy;
+  if (gesture.orbit) {
+    const angle = 130 / Math.min(window.innerWidth, window.innerHeight);
+    CAM.tyaw = clamp(gesture.yaw - dx * angle, -55, 55);
+    CAM.tpitch = clamp(gesture.pitch - dy * angle, -15, 40);
+    return;
+  }
+  if (!gesture.moved && st.n === 1) return;
+  CAM.view = 'custom';
+  const wpp = (2 * gesture.tdist * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2))) / window.innerHeight;
+  const yaw = THREE.MathUtils.degToRad(CAM.yaw), pitch = THREE.MathUtils.degToRad(CAM.pitch);
+  let tx = gesture.tx - dx * wpp / Math.cos(yaw);
+  let ty = gesture.ty + dy * wpp / Math.cos(pitch) - (tx - gesture.tx) * Math.sin(yaw) * Math.tan(pitch);
   if (st.n >= 2 && gesture.d > 10) {
     CAM_MAX = fullDist();
     const nd = clamp(gesture.tdist * (gesture.d / Math.max(10, st.d)), CAM_MIN, CAM_MAX);
@@ -668,20 +837,29 @@ function nearestLesion(x, y, maxD, filter = () => true) {
   return best;
 }
 
+const FINGER_AXIS = 0.12;
+
+function pressTarget(p, tool) {
+  return nearestLesion(p.x, p.y, tool === 'finger' ? 0.42 : 0.3,
+    l => l.state !== 'done' && (tool !== 'needle' || (l.needle && !l.opened)));
+}
+
 function beginPress(p) {
   const tool = G.tool;
   if (tool === 'finger' || tool === 'extractor') {
-    const l = nearestLesion(p.x, p.y, tool === 'finger' ? 0.42 : 0.3);
-    const cx = l ? l.x : p.x, cy = l ? l.y : p.y;
+    const l = pressTarget(p, tool);
+    const { x, y } = l || p;
+    const area = squeezeArea(tool, FINGER_AXIS, surface.normalAt(x, y));
     G.press = {
-      tool, x: cx, y: cy, lesion: l, pressure: 0, t: 0,
-      axis: (Math.random() - 0.5) * 0.7, // 손가락은 좌우(아래쪽)에서 들어옴
-      worm: null, chunk: 0, stuckT: 0, hinted: false,
+      tool, x, y, lesion: l, pressure: 0, t: 0, axis: FINGER_AXIS,
+      micro: startSqueeze(G.micro, x, y, area),
+      worm: null, chunk: 0, stuckT: 0, hinted: false, ...l?.continuation,
     };
+    if (l) l.continuation = null;
   } else if (tool === 'needle') {
     tools.doPoke();
     sfx.tick();
-    const l = nearestLesion(p.x, p.y, 0.3, o => o.state !== 'done');
+    const l = pressTarget(p, tool) || nearestLesion(p.x, p.y, 0.3, o => o.state !== 'done');
     const R = REALISM[G.realIdx].value;
     if (l && l.needle && !l.opened) {
       l.opened = true;
@@ -715,7 +893,7 @@ function movePress(p) {
     pr.dir = Math.atan2(dy, dx);
     pr.lastX = p.x; pr.lastY = p.y; pr.x = p.x; pr.y = p.y;
     pr.travel = (pr.travel || 0) + dist;
-    if (pr.travel > 0.9) { pr.travel = 0; pr.tool === 'wipe' ? sfx.wipe() : sfx.wipe(); }
+    if (pr.travel > 0.9) { pr.travel = 0; sfx.wipe(); }
   }
 }
 
@@ -725,6 +903,12 @@ function rubAt(x, y, dx, dy) {
     skinStamp(u, v, 0.055, { disinfect: 1 });
     skinStamp(u, v, 0.05, { wet: 0.45 });
     skinStamp(u, v, 0.04, { blood: 0.08 }, 'sub');
+    G.micro.nearby(x, y, 0.55, m => {
+      if (m.state === 'done' && !m.disinfected) {
+        m.disinfected = true;
+        G.stats.disinfected++;
+      }
+    });
     for (const l of G.lesions) {
       if (!l.disinfected && (l.opened && l.needle || l.state === 'done') && Math.hypot(l.x - x, l.y - y) < 0.55) {
         l.disinfected = true; G.stats.disinfected++;
@@ -733,6 +917,7 @@ function rubAt(x, y, dx, dy) {
   } else {
     skinStamp(u, v, 0.07, { wet: 0.85 });
     skinStamp(u, v, 0.065, { smear: 0.35, blood: 0.3 }, 'sub');
+    G.stats.wiped += microRenderer.wipe(G.micro, x, y);
     for (const w of G.worms) {
       if (!w.attached && !w.removing && w.near(x, y, 0.75)) {
         if (w.wipe(dx || 0.3, dy || 0.6)) { G.stats.wiped++; }
@@ -741,14 +926,33 @@ function rubAt(x, y, dx, dy) {
   }
 }
 
-function endPress(cancel) {
+function endPress() {
   const pr = G.press;
   if (!pr) return;
   G.press = null;
-  if (pr.worm && pr.worm.attached && !cancel) {
-    // 손을 떼면 피지는 반쯤 나온 채로 멈춤
+  if (pr.micro) {
+    for (const { m } of pr.micro.targets) microRenderer.pause(m);
+    if (pr.worm?.attached) {
+      pr.lesion.continuation = { worm: pr.worm, chunk: pr.chunk, maxChunk: pr.maxChunk };
+    }
   }
   sfx.squish(0);
+}
+
+function startMicro(m) {
+  microRenderer.put(m, true);
+}
+
+function finishMicro(m) {
+  const [u, v] = uvOf(m.x, m.y);
+  skin.stamp(u, v, m.stampR / SKIN_SIZE, { comedo: 1 }, 'sub');
+  skin.stamp(u, v, m.stampR * 1.75 / SKIN_SIZE, { comedo: 0.18 }, 'sub');
+  skin.stamp(u, v, m.stampR / SKIN_SIZE, { open: 0.45 });
+  skin.stamp(u, v, 0.065 / SKIN_SIZE, { redness: 0.07 + 0.09 * (1 - G.heat) }, 'add');
+  G.stats.irritation += 0.0006 * (2 - G.heat);
+  G.stats.microDone++;
+  recordPiece(m.len * UNIT_MM);
+  countDone();
 }
 
 function softness() { return 0.32 + 0.68 * G.heat; }
@@ -759,7 +963,7 @@ function updatePress(dt) {
   if (pr && pr.autoRelease !== undefined) {
     // 다 빠지면 손가락을 자동으로 뗌
     pr.autoRelease -= dt;
-    if (pr.autoRelease <= 0) { endPress(false); return updatePress(0); }
+    if (pr.autoRelease <= 0) { endPress(); return updatePress(0); }
   }
   if (pr && (pr.tool === 'finger' || pr.tool === 'extractor')) {
     pr.t += dt;
@@ -768,9 +972,10 @@ function updatePress(dt) {
     const p = pr.pressure;
     const l = pr.lesion;
     const ax = Math.cos(pr.axis), ay = Math.sin(pr.axis);
-    const bulge = (l && l.state !== 'done' ? 0.1 : 0.035) * p;
+    const hasTarget = pr.micro.pending > 0 || (l && l.state !== 'done');
+    const bulge = (hasTarget ? 0.1 : 0.035) * p;
     if (pr.tool === 'finger') {
-      const spread = 0.78 - 0.2 * p;
+      const spread = fingerSpread(p);
       dynItems = [
         { x: pr.x + ax * spread, y: pr.y + ay * spread, r: 0.3, h: -0.14 * p },
         { x: pr.x - ax * spread, y: pr.y - ay * spread, r: 0.3, h: -0.14 * p },
@@ -788,9 +993,9 @@ function updatePress(dt) {
 
     // 누른 자국 (자극)
     const [u, v] = uvOf(pr.x, pr.y);
-    const irr = dt * p * (l && l.state !== 'done' ? 0.05 : 0.18);
+    const irr = dt * p * (hasTarget ? 0.05 : 0.18);
     if (pr.tool === 'finger') {
-      const s = 0.72;
+      const s = fingerSpread(p);
       const [u1, v1] = uvOf(pr.x + ax * s, pr.y + ay * s), [u2, v2] = uvOf(pr.x - ax * s, pr.y - ay * s);
       skinStamp(u1, v1, 0.03, { redness: irr * 2.2 }, 'add');
       skinStamp(u2, v2, 0.03, { redness: irr * 2.2 }, 'add');
@@ -801,11 +1006,17 @@ function updatePress(dt) {
 
     sfx.squish(0.15 + 0.55 * p);
 
-    if (l && l.state !== 'done') { if (pr.autoRelease === undefined) extrude(pr, l, dt); }
-    else if (pr.t > 1.4 && !pr.hinted && pr.autoRelease === undefined) {
-      pr.hinted = true;
-      toast(l ? '이미 깨끗해요. 너무 누르면 빨개져요' : '여기엔 나올 게 없어요', 'warn', 1500);
-      if (l && REALISM[G.realIdx].value > 0.5 && Math.random() < 0.5) skinStamp(u, v, 0.003, { blood: 0.5 }, 'add');
+    if (pr.micro.pending) {
+      const { starts, pops } = advanceSqueeze(pr, dt, G.heat, startMicro, finishMicro);
+      sfx.micro(starts, pops);
+    }
+    if (l && l.state !== 'done' && !pr.chunkEnded) extrude(pr, l, dt);
+    if (!pr.micro.pending && (!l || pr.chunkEnded) && pr.autoRelease === undefined) {
+      if (pr.chunkEnded || pr.micro.targets.length) pr.autoRelease = 0.36;
+      else if (pr.t > 1.4 && !pr.hinted) {
+        pr.hinted = true;
+        toast('여기엔 나올 게 없어요. 다른 모공을 눌러 보세요', 'warn', 1500);
+      }
     }
   } else if (G.releaseDyn) {
     // 손 뗀 뒤 피부가 돌아오는 애니메이션
@@ -852,7 +1063,7 @@ function extrude(pr, l, dt) {
     pr.chunk = 0;
     // 한 번에 나올 수 있는 길이 (덜 데우면 뚝 끊김)
     const cont = soft >= 0.62 ? 1 : 0.45 + soft * 0.85;
-    pr.maxChunk = Math.max(0.12, Math.min(l.remaining, l.len * cont + 0.05));
+    pr.maxChunk = Math.min(l.remaining, Math.max(0.12, l.len * cont + 0.05));
     if (l.stub) { stubGroup.remove(l.stub); l.stub.geometry.dispose(); l.stub = null; }
     sfx.slurp();
     l.state = 'extruding';
@@ -876,25 +1087,22 @@ function extrude(pr, l, dt) {
       if (d > 0.0005) { surface.addBump(l.x, l.y, l.bumpR, -d); l.bump = target; }
     }
   }
-  w.rebuild();
   if (pr.chunk >= pr.maxChunk - 1e-4) finishChunk(pr, l, w);
 }
 
 function finishChunk(pr, l, w) {
   w.detach();
-  G.stats.worms++;
   const mm = w.L * UNIT_MM;
-  G.stats.longest = Math.max(G.stats.longest, mm);
-  G.stats.totalLen += mm;
+  recordPiece(mm);
   pr.worm = null;
-  pr.autoRelease = 0.45;
+  pr.chunkEnded = true;
   const [u, v] = uvOf(l.x, l.y);
   skinStamp(u, v, l.r * 1.2 * W2UV + 0.0015, { smear: 0.45 });
   const R = REALISM[G.realIdx].value;
   if (l.remaining <= 0.02) {
     l.state = 'done';
     l.remaining = 0;
-    G.stats.done++;
+    countDone();
     sfx.pop(l.kind === 'pus' ? 0.8 : 1.15);
     skinStamp(u, v, l.r * 1.4 * W2UV + 0.002, { comedo: 0, pus: 0 }, 'set');
     skinStamp(u, v, l.r * 1.05 * W2UV + 0.0015, { open: l.kind === 'pus' ? 0.8 : 0.6 });
@@ -903,7 +1111,6 @@ function finishChunk(pr, l, w) {
     if (l.bump > 0) { surface.addBump(l.x, l.y, l.bumpR, -l.bump * 0.85); l.bump *= 0.15; }
     const praise = mm > 15 ? `우와! ${mm.toFixed(1)}mm 롱 피지!` : l.kind === 'pus' ? '고름까지 깔끔하게!' : '쏙!';
     toast(praise, 'good', 1200);
-    if (G.stats.done === G.stats.total) { sfx.ding(); setTimeout(() => toast('전부 뺐어요! 닦고 소독한 뒤 「완성」', 'good', 2600), 900); }
   } else {
     l.state = 'closed';
     G.stats.broke++;
@@ -930,10 +1137,8 @@ function capture() {
   const box = { cx: 0, cy: -1.5, w: 15.5, h: 21 };
   CAM.tx = CAM.x = box.cx; CAM.ty = CAM.y = box.cy;
   CAM.tdist = CAM.dist = fullDist(box, 1); CAM.focus = 5.2;
-  updateCamera(0, true);
-  // 증명사진처럼 거의 정면에서
-  camera.position.set(CAM.x, CAM.y - CAM.dist * 0.08, CAM.focus + CAM.dist);
-  camera.lookAt(CAM.x, CAM.y, CAM.focus);
+  CAM.yaw = CAM.pitch = 0;
+  placeCamera();
   if (skin) skin.update(0);
   facialHair?.update(camera);
   renderer.render(scene, camera);
@@ -947,17 +1152,17 @@ function capture() {
   renderer.setSize(size.x, size.y, false);
   resize();
   Object.assign(CAM, camSave);
-  updateCamera(0, true);
+  placeCamera();
+  facialHair?.update(camera);
   tools.group.visible = prevTools;
   return c.toDataURL('image/jpeg', 0.9);
 }
 
 function score() {
   const s = G.stats;
-  const extractedRatio = s.total ? s.done / s.total : 0;
-  const detached = G.worms.filter(w => !w.attached).length;
-  const wipeRatio = s.worms ? Math.min(1, s.wiped / Math.max(1, detached)) : 0;
-  const openCount = G.lesions.filter(l => (l.needle && l.opened) || l.state === 'done').length;
+  const extractedRatio = s.total ? Math.min(1, s.done / (s.total * 0.7)) : 0;
+  const wipeRatio = s.worms ? Math.min(1, s.wiped / s.worms) : 0;
+  const openCount = s.microDone + G.lesions.filter(l => (l.needle && l.opened) || l.state === 'done').length;
   const disRatio = openCount ? Math.min(1, s.disinfected / openCount) : 0;
   const irrPenalty = Math.min(20, s.irritation * 0.8);
   const total = Math.round(clamp(60 * extractedRatio + 18 * wipeRatio + 12 * disRatio + Math.min(10, s.longest / 2.5) - irrPenalty, 0, 100));
@@ -969,11 +1174,16 @@ function score() {
 }
 
 function finish() {
-  endPress(true);
+  cancelTouch();
+  endPress();
   if (towel.isOn) towel.lift();
+  towel.mesh.visible = false;
+  for (const p of towel.puffs) { p.life = 0; p.s.visible = false; }
+  towel.steamRate = 0;
   tools.group.visible = false;
-  // 짜는 중이던 피지는 떨어뜨림
-  for (const w of G.worms) if (w.attached) w.detach();
+  // 미완성은 뺀 개수와 닦을 조각에 포함하지 않는다.
+  G.lastDyn = G.releaseDyn = null;
+  microRenderer.update(0);
   surface.setDynamic([]);
   surface.commit();
   const after = capture();
@@ -983,8 +1193,8 @@ function finish() {
   G.result = { after, sc };
   $('img-before').src = G.before || after;
   $('img-after').src = after;
-  $('res-customer').textContent = `${cust.name} · ${cust.role} · 난이도 ${DIFFICULTY[G.diffIdx].label}`;
-  const remain = G.worms.filter(w => !w.attached && !w.removing).length;
+  $('res-customer').textContent = `${cust.name} · ${cust.role} · 블랙헤드 양 ${DENSITY[G.densityIdx].label}`;
+  const remain = s.worms - s.wiped;
   $('stats').innerHTML = [
     [`${s.done}/${s.total}`, '뺀 모공'],
     [`${s.longest.toFixed(1)}mm`, '가장 긴 피지'],
@@ -1010,7 +1220,7 @@ async function saveShareImage() {
   g.fillStyle = '#ffc4a8'; g.font = '800 64px "Malgun Gothic", sans-serif'; g.textAlign = 'center';
   g.fillText('꾹! 모공 클리닉 3D', W / 2, 110);
   g.fillStyle = '#c9b8ad'; g.font = '500 32px "Malgun Gothic", sans-serif';
-  g.fillText(`${cust.name} (${cust.role}) · 난이도 ${DIFFICULTY[G.diffIdx].label}`, W / 2, 165);
+  g.fillText(`${cust.name} (${cust.role}) · 블랙헤드 양 ${DENSITY[G.densityIdx].label}`, W / 2, 165);
   const [ib, ia] = await Promise.all([loadImg(G.before || after), loadImg(after)]);
   const S = 500, y0 = 210;
   const rr = (x, y, w, h, r) => { g.beginPath(); g.roundRect(x, y, w, h, r); };
@@ -1023,7 +1233,7 @@ async function saveShareImage() {
   stats.forEach(([b, t], i) => {
     const x = 30 + i * 258;
     g.fillStyle = 'rgba(255,255,255,.06)'; rr(x, 750, 242, 150, 24); g.fill();
-    g.fillStyle = '#ffc4a8'; g.font = '800 54px sans-serif'; g.textAlign = 'center'; g.fillText(b, x + 121, 830);
+    g.fillStyle = '#ffc4a8'; g.font = '800 54px sans-serif'; g.textAlign = 'center'; g.fillText(b, x + 121, 830, 222);
     g.fillStyle = '#c9b8ad'; g.font = '500 26px "Malgun Gothic", sans-serif'; g.fillText(t, x + 121, 875);
   });
   g.fillStyle = '#ffd27a'; g.font = '900 150px sans-serif'; g.fillText(sc.grade, W / 2, 1090);
@@ -1055,14 +1265,14 @@ function frame() {
         G.heat > 0.6 ? `거의 다 됐어요… ${Math.round(G.heat * 100)}%` : `따끈한 스팀으로 모공을 여는 중… ${Math.round(G.heat * 100)}%`;
     }
   } else {
-    G.heat = Math.max(0, G.heat - dt / DIFFICULTY[G.diffIdx].cool);
+    G.heat = Math.max(0, G.heat - dt / COOL_SECONDS);
     G.steam = Math.max(0, G.steam - dt / 25);
     towel.steamRate = Math.max(0, towel.steamRate - dt * 2);
   }
   if (skin) skin.setGlobal({ heat: G.heat * 0.65, steam: G.steam * 0.85 });
-  if (G.phase === 'play' || G.phase === 'towel') updateHUD();
-
   updatePress(dt);
+  microRenderer.update(dt);
+  if (G.phase === 'play' || G.phase === 'towel') updateHUD();
 
   for (const w of G.worms) w.update(dt);
   for (let i = G.worms.length - 1; i >= 0; i--) {
@@ -1081,17 +1291,18 @@ function frame() {
     const pt = G.press ? new THREE.Vector3(G.press.x, G.press.y, 0) : G.pointer;
     hoverTarget = null;
     if (!G.press && G.pointer && (G.tool === 'finger' || G.tool === 'extractor' || G.tool === 'needle')) {
-      const l = nearestLesion(G.pointer.x, G.pointer.y, G.tool === 'finger' ? 0.42 : 0.3, o => o.state !== 'done' && (G.tool !== 'needle' || (o.needle && !o.opened)));
-      if (l) hoverTarget = l;
+      hoverTarget = pressTarget(G.pointer, G.tool);
     }
     const pressing = !!G.press;
-    const visible = !!pt && !isFar() && (!G.touchMode || pressing);
+    const visible = !!pt && !isFar() && !G.orbit && !gesture && (!G.touchMode || pressing || !!pendingTouch);
+    const center = hoverTarget || pt;
+    const area = visible && !pressing && (G.tool === 'finger' || G.tool === 'extractor') ?
+      squeezeArea(G.tool, FINGER_AXIS, surface.normalAt(center.x, center.y)) : null;
     tools.update(dt, {
-      point: visible ? pt : null,
-      pressing,
+      point: visible ? pt : null, pressing, area,
       pressure: G.press ? G.press.pressure : 0,
-      axis: G.press && G.press.axis !== undefined ? G.press.axis : 0.15,
-      target: G.press && G.press.lesion ? G.press.lesion : hoverTarget,
+      axis: FINGER_AXIS,
+      target: G.press?.lesion || hoverTarget,
       targetRadius: hoverTarget ? Math.max(0.12, (hoverTarget.bumpR || hoverTarget.r * 3) * 0.9) : 0,
       dragDir: G.press ? G.press.dir : 0,
     });
@@ -1101,6 +1312,7 @@ function frame() {
   if (G.phase === 'title') {
     const t = performance.now() * 0.00015;
     CAM_MAX = fullDist();
+    CAM.tpitch = 10;
     CAM.tx = Math.sin(t) * 2.2; CAM.ty = -1.0 + Math.cos(t * 1.3) * 2.0; CAM.tdist = CAM_MAX * (0.62 + 0.14 * Math.sin(t * 0.7));
   }
   updateCamera(dt);
@@ -1128,4 +1340,4 @@ function frame() {
 })();
 
 // 디버그용
-window.__game = { G, surface, CAM, scene, renderer, camera, skin: () => skin, face: () => face, selectTool, zoomTo, resetCamera, populate, capture };
+window.__game = { G, surface, CAM, scene, renderer, camera, skin: () => skin, face: () => face, selectTool, zoomTo, resetCamera, noseCamera, populate, capture };

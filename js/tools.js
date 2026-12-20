@@ -4,6 +4,9 @@ import * as THREE from 'three';
 const UP = new THREE.Vector3(0, 0, 1);
 const _q = new THREE.Quaternion(), _v = new THREE.Vector3(), _w = new THREE.Vector3();
 
+// 패드가 모였을 때도 타원의 중앙과 양옆에서 올라오는 피지가 보이게 한다.
+export const fingerSpread = pressure => 1.03 - 0.2 * pressure;
+
 function alignY(obj, dir) {
   _q.setFromUnitVectors(new THREE.Vector3(0, 1, 0), _v.copy(dir).normalize());
   obj.quaternion.copy(_q);
@@ -106,9 +109,12 @@ export class Tools {
 
     // 조준 링
     this.ring = new THREE.Mesh(
-      new THREE.RingGeometry(0.2, 0.235, 48),
-      new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.5, depthWrite: false })
+      new THREE.RingGeometry(0.955, 1, 64),
+      new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.42, depthWrite: false })
     );
+    this.ringRest = this.ring.geometry.attributes.position.array.slice();
+    this.ring.geometry.attributes.position.setUsage(THREE.DynamicDrawUsage);
+    this.ring.frustumCulled = false;
     this.ring.renderOrder = 5;
     this.group.add(this.ring);
 
@@ -144,19 +150,24 @@ export class Tools {
     const n = S.normalAt(cx, cy);
 
     // 조준 링
-    this.ring.visible = !!s.target && !s.pressing && (this.tool === 'finger' || this.tool === 'extractor' || this.tool === 'needle');
+    this.ring.visible = !s.pressing && (!!s.area || (this.tool === 'needle' && !!s.target));
     if (this.ring.visible) {
-      this.ring.position.set(cx, cy, S.heightAt(cx, cy) + 0.02);
-      this.ring.quaternion.setFromUnitVectors(UP, n);
-      const pulse = 1 + 0.08 * Math.sin(performance.now() * 0.008);
-      const rs = s.targetRadius ? s.targetRadius / 0.2 : 1;
-      this.ring.scale.setScalar(pulse * rs);
+      // 콧볼의 가파른 옆면에서도 압출 판정과 정확히 같은 외곽선을 그린다.
+      const { rx, ry, cos, sin } = s.area || { rx: s.targetRadius, ry: s.targetRadius, cos: 1, sin: 0 };
+      const pos = this.ring.geometry.attributes.position;
+      for (let i = 0; i < pos.count; i++) {
+        const a = this.ringRest[3 * i] * rx, b = this.ringRest[3 * i + 1] * ry;
+        const x = cx + a * cos - b * sin, y = cy + a * sin + b * cos;
+        pos.setXYZ(i, x, y, S.heightAt(x, y) + 0.012);
+      }
+      pos.needsUpdate = true;
+      this.ring.material.opacity = 0.41 + 0.06 * Math.sin(performance.now() * 0.006);
     }
 
     if (this.tool === 'finger') {
       // 조준 중에는 넓게 벌려 들고, 누르면 지문면으로 피부를 눌러 모음
       const hover = s.pressing ? 0 : 0.7;
-      const spread = 0.78 - 0.2 * p + hover * 0.7;
+      const spread = fingerSpread(p) + hover * 0.55;
       const ax = Math.cos(s.axis), ay = Math.sin(s.axis);
       const R = this.fingerR;
       this.fingers.forEach((f, i) => {
@@ -170,7 +181,7 @@ export class Tools {
         f.position.set(tx - dir.x * R, ty - dir.y * R, contactZ - dir.z * R + R);
       });
     } else if (this.tool === 'extractor') {
-      const lift = s.pressing ? -0.05 * p : 0.4;
+      const lift = s.pressing ? -0.025 * p : 0.14;
       this.extractor.position.set(cx, cy, S.heightAt(cx, cy) + 0.03 + lift);
       this.extractor.quaternion.setFromUnitVectors(UP, n);
       this.extractor.rotateZ(s.axis + 0.6);

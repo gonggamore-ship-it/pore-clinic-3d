@@ -55,7 +55,21 @@ export class Sfx {
     n.f.frequency.setTargetAtTime(260 + level * 520 + Math.random() * 80, t, 0.04);
   }
 
-  pop(big = 1) {
+  // 한 프레임에 수십 개가 올라와도 종류별로 짧은 소리 하나만 재생한다.
+  micro(starts, pops) {
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    if (starts && now >= (this.nextSlurp || 0)) {
+      this.slurp(Math.min(0.48, 0.23 + starts * 0.025));
+      this.nextSlurp = now + 0.15;
+    }
+    if (pops && now >= (this.nextPop || 0)) {
+      this.pop(1.3 + Math.random() * 0.45, Math.min(0.42, 0.19 + pops * 0.035));
+      this.nextPop = now + 0.082;
+    }
+  }
+
+  pop(big = 1, volume = 1) {
     if (!this.ctx) return;
     const c = this.ctx, now = c.currentTime;
     const o = c.createOscillator(), g = c.createGain();
@@ -63,14 +77,14 @@ export class Sfx {
     o.frequency.setValueAtTime(420 * big, now);
     o.frequency.exponentialRampToValueAtTime(120, now + 0.12);
     g.gain.setValueAtTime(0.0001, now);
-    g.gain.exponentialRampToValueAtTime(0.45, now + 0.008);
+    g.gain.exponentialRampToValueAtTime(0.45 * volume, now + 0.008);
     g.gain.exponentialRampToValueAtTime(0.0001, now + 0.16);
     o.connect(g); g.connect(this.master);
     o.start(now); o.stop(now + 0.2);
-    this._noise(0.09, 1800, 1.2, 0.25);
+    this._noise(0.09, 1800, 1.2, 0.25 * volume);
   }
 
-  slurp() { this._noise(0.35, 700, 3, 0.25); }
+  slurp(volume = 1) { this._noise(0.35, 700, 3, 0.25 * volume); }
   tick() { this._noise(0.05, 4200, 3, 0.2, 'highpass'); }
   wipe() { this._noise(0.22, 2600, 0.8, 0.18); }
   towel() { this._noise(0.6, 900, 0.6, 0.3, 'lowpass'); }
