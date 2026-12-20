@@ -64,7 +64,8 @@ export function buildTube(points, radii, us, { capRoot = false, capTip = true, r
   for (let j = 0; j < R - 1; j++) {
     for (let k = 0; k < radial; k++) {
       const a = j * V + k, b = (j + 1) * V + k;
-      idx.push(a, b, a + 1, b, b + 1, a + 1);
+      // 바깥을 향하는 감기 순서(반시계). 반대로 두면 앞면이 컬링돼 안쪽 벽만 보임
+      idx.push(a, a + 1, b, b, a + 1, b + 1);
     }
   }
   const geo = geometry || new THREE.BufferGeometry();
