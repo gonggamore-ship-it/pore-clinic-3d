@@ -28,6 +28,7 @@ export class Towel {
     this.geo.translate(this.cx, this.cy, 0);
     const uv = this.geo.attributes.uv.array, P = this.geo.attributes.position.array;
     for (let i = 0, j = 0; i < P.length; i += 3, j += 2) { uv[j] = P[i] / 9.6; uv[j + 1] = P[i + 1] / 7.6; }
+    this.original = P.slice();
     this.rest = P.slice();
     this.restZ = new Float32Array(P.length / 3);
     this.mesh = new THREE.Mesh(this.geo, material);
@@ -52,6 +53,26 @@ export class Towel {
     }
     this.steamRate = 0;
     this.acc = 0;
+  }
+
+  // 한 격자와 한 벌의 김 입자를 두 장면이 함께 쓴다. 전환을 반복해도 배율이 누적되지 않는다.
+  fit(back) {
+    this.back = back;
+    this.W = back ? 17.4 : 16.6;
+    this.H = back ? 19.9 : 19.4;
+    this.cy = back ? -1.12 : -1.95;
+    this.state = 'off';
+    this.mesh.visible = false;
+    this.acc = this.steamRate = 0;
+    for (const p of this.puffs) { p.s.visible = false; p.life = 0; }
+    const uv = this.geo.attributes.uv;
+    for (let i = 0, v = 0; i < this.rest.length; i += 3, v++) {
+      const x = this.original[i], y = this.original[i + 1];
+      this.rest[i] = back ? x * (this.W / 16.6) : x;
+      this.rest[i + 1] = back ? (y + 1.95) * (this.H / 19.4) + this.cy : y;
+      uv.setXY(v, this.rest[i] / 9.6, this.rest[i + 1] / 7.6);
+    }
+    uv.needsUpdate = true;
   }
 
   /** support(x,y): 타월 아래 표면 높이. 코 위로는 천처럼 텐트가 쳐지도록 미리 계산 */
@@ -128,7 +149,7 @@ export class Towel {
       this.acc -= 1;
       const p = this.puffs.find(q => q.life <= 0);
       if (!p) break;
-      const x = (Math.random() - 0.5) * 12, y = -1.8 + (Math.random() - 0.5) * 15;
+      const x = (Math.random() - 0.5) * 12, y = (this.back ? this.cy : -1.8) + (Math.random() - 0.5) * 15;
       const z = this.support(x, y) + (this.isOn ? 0.9 : 0.3);
       p.s.position.set(x, y, z);
       p.v.set((Math.random() - 0.5) * 0.4, 0.2 + Math.random() * 0.4, 1.2 + Math.random() * 1.0);

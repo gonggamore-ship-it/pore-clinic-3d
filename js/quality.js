@@ -152,9 +152,9 @@ export function sceneDetail(q, { renderer, key, surface, facialHair, headWrap, g
     key.shadow.mapSize.set(q.shadow, q.shadow);
   }
   key.shadow.blurSamples = q.shadow === 512 ? 6 : q.shadow === 1024 ? 10 : 16;
-  if (facialHair) {
+  if (surface.base0) {
     gridDetail(surface.geometry, q.skin, surface.inside);
-    hairDetail(facialHair.group, q.hair);
+    if (facialHair) hairDetail(facialHair.group, q.hair);
     gridDetail(headWrap.mesh.geometry, q.props);
     gridDetail(gown.mesh.geometry, q.props);
   }

@@ -31,6 +31,17 @@ function fabricTexture() {
   return tex;
 }
 
+// 등에서는 눌러 둔 점을 포함하도록 중심만 옮겨 두 수건과 팔 사이에 붙인다.
+export function backStripShape(back, point) {
+  const half = 2.65, h = 1.64;
+  const y = Math.min(2.32, Math.max(-7.54, point.y));
+  const edge = Math.min(back.width(y - h), back.width(y + h)) * 0.79 - half;
+  const x = Math.max(-edge, Math.min(edge, point.x));
+  const top = Array(NX + 1).fill(y + h), bottom = Array(NX + 1).fill(y - h);
+  if (Math.abs(point.x - x) > half || Math.abs(point.y - y) > h) return null;
+  return { x, y, half, h, top, bottom };
+}
+
 export function stripShape(P, x, y) {
   const half = P.alarW * P.alarFlare + 0.41 * P.noseW;
   const h = 0.64 + 0.216 * P.noseH;
@@ -79,11 +90,12 @@ const va = new THREE.Vector3(), vb = new THREE.Vector3(), vc = new THREE.Vector3
 const normal = new THREE.Vector3(), anchor = new THREE.Vector3();
 
 export class PoreStrip {
-  constructor(scene, surface, P, point) {
+  constructor(scene, surface, P, point, shape = null) {
     this.surface = surface;
-    this.shape = stripShape(P, point.x, point.y);
+    this.shape = shape || stripShape(P, point.x, point.y);
+    const { x: cx, y: cy } = this.shape;
     this.group = new THREE.Group();
-    this.group.position.set(point.x, point.y, surface.heightAt(point.x, point.y));
+    this.group.position.set(cx, cy, surface.heightAt(cx, cy));
     scene.add(this.group);
     this.geo = new THREE.BufferGeometry();
     const count = STRIDE * (NY + 1);
@@ -96,7 +108,7 @@ export class PoreStrip {
     for (let j = 0; j <= NY; j++) for (let i = 0; i <= NX; i++) {
       const a = i + j * STRIDE, t = j / NY;
       const x = (2 * i / NX - 1) * this.shape.half;
-      const y = this.shape.bottom[i] * (1 - t) + this.shape.top[i] * t - point.y;
+      const y = this.shape.bottom[i] * (1 - t) + this.shape.top[i] * t - cy;
       const edge = 1 - ease(Math.min(i, NX - i, j, NY - j) / 6);
       this.rest[3 * a] = x;
       this.rest[3 * a + 1] = y;

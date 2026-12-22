@@ -74,7 +74,8 @@ export class SkinSurface {
     }
     if (this.base0) this.geometry.dispose(); // 이전 손님의 인덱스 GPU 버퍼까지 반환
     this.geometry.setIndex(new THREE.BufferAttribute(new Uint32Array(idx), 1));
-    this.base0 = base.slice();
+    if (!this.base0) this.base0 = new Float32Array(base.length);
+    this.base0.set(base);
     this.dyn.fill(0);
     this.dynRect = null;
     this.markDirty(0, 0, Nx, Ny);
@@ -192,6 +193,7 @@ export class SkinSurface {
     return (a * (1 - tx) + b * tx) * (1 - ty) + (c * (1 - tx) + d * tx) * ty;
   }
   heightAt(x, y) { return this._sample(this.base, this.dyn, x, y); }
+  faceHeightAt(x, y) { return this._sample(this.base0 || this.base, null, x, y); }
   baseHeightAt(x, y) { return this._sample(this.base, null, x, y); }
   inBounds(x, y) { return x >= this.x0 && x <= this.x1 && y >= this.y0 && y <= this.y1; }
 

@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { AttachedPieces } from './microRenderer.js';
 import { bladeFrame, availableLength } from './spatula.js';
 import { riseRate } from './micro.js';
-import { longBreak, workSpecial } from './special.js';
+import { longBreak, workSpecial, canRelease } from './special.js';
 
 export const NOZZLES = [0.18, 0.28, 0.42];
 const POWER = [0.62, 0.87, 1.17];
@@ -85,7 +85,7 @@ export function advanceVacuum(pr, dt, ctx) {
     if (Math.hypot(m.x - x, m.y - y) > r + 0.035) pr.touched.delete(m);
   }
   const touch = m => {
-    if (m.state === 'done' || pr.cut.has(m) || m.type === 'hairy' || (m.needle && !m.opened) || ctx.covered(m)) return;
+    if (m.state === 'done' || pr.cut.has(m) || m.type === 'hairy' || !canRelease(m, ctx.heat) || ctx.covered(m)) return;
     const dx = m.x - x, dy = m.y - y;
     const a = (dx * f.y - dy * f.x) / n.z, b = (dy * w.x - dx * w.y) / n.z;
     const d = Math.hypot(a, b) / r;
@@ -98,6 +98,7 @@ export function advanceVacuum(pr, dt, ctx) {
     let tube = pr.contacts.get(m);
     if (!tube && !rate && m.type !== 'hard') return;
     if (!tube) {
+      if (m.needle && !m.opened) ctx.open(m);
       if (m.continuation) m.continuation.worm.group.visible = false;
       if (m.remnant?.batch) m.remnant.batch.remove(m.remnant);
       tube = micro ? m : { x: m.x, y: m.y, r: m.r, angle: m.angle, curl: 0, settle: 0,

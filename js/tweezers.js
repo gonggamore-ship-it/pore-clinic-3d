@@ -77,7 +77,7 @@ function separate(pr, ctx) {
   pr.free = true;
   ctx.collect(pr.m, pr.raised, 'tweezers');
   if (pr.m.state === 'done') ctx.sound.pop(1.1, 0.56);
-  else {
+  else if (pr.m.type !== 'cyst') {
     ctx.sound.snap();
     ctx.hint('뚝! 남은 끝을 다시 집어 보세요');
   }

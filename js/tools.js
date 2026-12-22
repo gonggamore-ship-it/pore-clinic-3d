@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { Spatula } from './spatula.js';
 import { Vacuum } from './vacuum.js';
 import { Tweezers } from './tweezers.js';
+import { CareTools } from './careTools.js';
 
 const UP = new THREE.Vector3(0, 0, 1);
 const _q = new THREE.Quaternion(), _v = new THREE.Vector3(), _w = new THREE.Vector3();
@@ -48,6 +49,7 @@ export class Tools {
     this.spatula = new Spatula(this.group, M.steel);
     this.vacuum = new Vacuum(this.group, M.steel);
     this.tweezers = new Tweezers(this.group, M.steel);
+    this.care = new CareTools(this.group, M.cotton);
 
     // 압출기 (루프 + 목 + 손잡이)
     this.extractor = new THREE.Group();
@@ -132,6 +134,7 @@ export class Tools {
 
   setTool(name) {
     this.tool = name;
+    this.care.select(name);
     this.fingers.forEach(f => (f.visible = name === 'finger'));
     this.spatula.group.visible = name === 'spatula';
     this.spatula.aim.visible = false;
@@ -152,6 +155,11 @@ export class Tools {
    */
   update(dt, s) {
     const S = this.surface;
+    if (this.tool === 'uv') {
+      this.group.visible = true;
+      this.ring.visible = false;
+      return;
+    }
     if (!s.point) { this.group.visible = false; return; }
     this.group.visible = true;
     this.poke = Math.max(0, this.poke - dt * 4);
@@ -209,6 +217,8 @@ export class Tools {
       alignY(this.needle, dir);
       const lift = 0.35 * (1 - k) - 0.05 * k;
       this.needle.position.set(tx, ty, S.heightAt(tx, ty)).addScaledVector(dir, lift);
+    } else if (this.tool === 'toner' || this.tool === 'cold') {
+      this.care.pose(this.tool, S, cx, cy, s);
     } else if (this.tool === 'cotton') {
       const tx = s.point.x, ty = s.point.y;
       this.cotton.position.set(tx, ty, S.heightAt(tx, ty) + (s.pressing ? 0.1 : 0.28));

@@ -12,7 +12,7 @@ export class Sfx {
     if (!AC) return;
     this.ctx = new AC();
     this.squishNode = this.scrapeNode = this.motorNode = null;
-    this.nextCrack = this.nextSlurp = this.nextPop = 0;
+    this.nextCrack = this.nextSlurp = this.nextPop = this.nextPat = 0;
     this.resume();
     this.master = this.ctx.createGain();
     this.master.gain.value = 0.55;
@@ -151,6 +151,13 @@ export class Sfx {
   slurp(volume = 1) { this._noise(0.35, 700, 3, 0.25 * volume); }
   tick() { this._noise(0.05, 4200, 3, 0.2, 'highpass'); }
   wipe() { this._noise(0.22, 2600, 0.8, 0.18); }
+  toner() {
+    if (!this.ctx || this.ctx.currentTime < this.nextPat) return;
+    this.nextPat = this.ctx.currentTime + 0.135;
+    this._noise(0.09, 1060, 1.8, 0.26);
+    this._noise(0.077, 1910, 2.4, 0.16, 'bandpass', 0.042);
+  }
+  cold() { this._noise(0.44, 570, 0.68, 0.2, 'lowpass'); }
   towel() { this._noise(0.6, 900, 0.6, 0.3, 'lowpass'); }
   snap() { this._noise(0.07, 1500, 2, 0.4); }
   ding() {

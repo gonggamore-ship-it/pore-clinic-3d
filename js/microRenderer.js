@@ -302,6 +302,15 @@ export class MicroRenderer {
     return wiped;
   }
 
+  // 표시 한도로 가려진 슬롯도 닦을 조각이다. 팩·수집 칸은 이 두 묶음에 없다.
+  visitLoose(visit) {
+    for (const pages of [this.live, this.rest]) {
+      for (const page of pages) for (const m of page.items) {
+        if (m.state === 'done') visit(m.midX ?? m.x, m.midY ?? m.y);
+      }
+    }
+  }
+
   update(dt, onStrip = 0) {
     for (const b of this.live) {
       for (let i = b.items.length - 1; i >= 0; i--) {

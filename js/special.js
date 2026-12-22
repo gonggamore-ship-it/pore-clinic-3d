@@ -1,4 +1,4 @@
-// 첫 세 개는 각 종류 한 개씩, 나머지는 손님별 비중대로 코끝과 양 콧볼에 둔다.
+// 첫 세 개는 각 종류 한 개씩, 나머지는 손님별 비중대로 선택한 부위에 둔다.
 const mixes = {
   minsu: ['long', 'long', 'hard', 'buried'],
   jiwon: ['buried', 'buried', 'long', 'buried', 'hard'],
@@ -6,42 +6,32 @@ const mixes = {
   daniel: ['hard', 'hard', 'buried', 'hard', 'long'],
 };
 
-export function addSpecials(face, cust, level, density, list, rand, make) {
+export function specialTypes(cust, level, density) {
   const count = [0, [3, 4, 4, 5][density], [8, 9, 10, 12][density]][level];
-  const { yTip, alarW, alarFlare } = face.P, wing = alarW * alarFlare;
-  const mix = mixes[cust.id];
-  for (let i = 0; i < count; i++) {
-    const type = ['long', 'hard', 'buried'][i] || mix[(i - 3) % mix.length];
-    for (let j = 0; j < 400; j++) {
-      const center = rand() < 0.39;
-      const x = center ? (rand() - 0.5) * 1.48
-        : (rand() < 0.5 ? -1 : 1) * (wing + rand() * 0.95 - 0.65);
-      const y = yTip - 0.28 + rand() * (center ? 1.86 : 1.44);
-      if (!face.regions(x, y).ok || list.some(l => Math.hypot(x - l.x, y - l.y) <
-          Math.max(0.34, (l.bumpR || 0) + 0.21))) continue;
-      const m = make(type, x, y, rand);
-      m.special = true;
-      m.r = 0.032 + 0.012 * rand();
-      m.dark = 0.66 + rand() * 0.27;
-      if (type === 'long') {
-        m.len = 2.23 + 1.07 * rand();
-      } else if (type === 'hard') {
-        m.r += 0.014;
-        m.len = 0.19 + 0.12 * rand();
-        m.cracks = 0;
-        m.required = 3 + Math.floor(3 * rand());
-      } else {
-        m.len = 0.46 + 0.57 * rand();
-        m.depth = 2 + 0.95 * rand();
-        m.pressed = 0;
-        m.exposed = false;
-      }
-      m.remaining = m.len;
-      list.push(m);
-      break;
-    }
+  const mix = mixes[cust.id] || (cust.micro.girth > 1.13 ? mixes.daniel :
+    cust.mix.filament >= cust.mix.blackhead ? mixes.taeo : cust.micro.black < 0.5 ? mixes.jiwon : mixes.minsu);
+  return Array.from({ length: count }, (_, i) => ['long', 'hard', 'buried'][i] || mix[(i - 3) % mix.length]);
+}
+
+export function initSpecial(m, rand) {
+  const type = m.type;
+  m.special = true;
+  m.r = 0.032 + 0.012 * rand();
+  m.dark = 0.66 + rand() * 0.27;
+  if (type === 'long') {
+    m.len = 2.23 + 1.07 * rand();
+  } else if (type === 'hard') {
+    m.r += 0.014;
+    m.len = 0.19 + 0.12 * rand();
+    m.cracks = 0;
+    m.required = 3 + Math.floor(3 * rand());
+  } else {
+    m.len = 0.46 + 0.57 * rand();
+    m.depth = 2 + 0.95 * rand();
+    m.pressed = 0;
+    m.exposed = false;
   }
-  return count;
+  m.remaining = m.len;
 }
 
 // 형상 지도에서 주름을 굽고 남은 알파(기본 255)에만 그린다. 노출되는 동안 6단계로 갱신.
@@ -57,6 +47,17 @@ export function depthStamp(map, surface, m, level) {
     if (f > 0) data[4 * (i + j * width) + 3] = Math.round(255 * (1 - opacity * f * f));
   }
   map.needsUpdate = true;
+}
+
+export const PAPULE_HEAT = 0.7;
+export function canRelease(m, heat) {
+  return !m.needle || m.opened || m.type === 'cyst' || (m.type === 'papule' && heat >= PAPULE_HEAT);
+}
+
+// 손을 뗀 채 붙어 있는 길이까지 합해도 이번 단계의 경계를 넘지 않는다.
+export function stageLength(m, total) {
+  if (m.type !== 'cyst') return total;
+  return Math.max(0, total - m.len * (m.stages - m.stage - 1) / m.stages);
 }
 
 export function ready(m) {

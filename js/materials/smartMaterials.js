@@ -14,6 +14,7 @@
  * Existing presets, environment and material factories are unchanged.
  */
 import * as THREE from 'three';
+import { Care } from '../care.js';
 
 /** Average sRGB reflectance and layer controls for four complexions. */
 export const SKIN_PRESETS = {
@@ -282,7 +283,7 @@ function bake(renderer, preset, seed, size, span, detailSize) {
 
 const channels = ['redness','pus','comedo','open','wet','disinfect','blood','smear'];
 
-function maskPainter(renderer,size) {
+export function maskPainter(renderer,size) {
   const maps = [0,1].map(() => {
     const tex = new THREE.DataTexture(new Uint8Array(size*size*4),size,size);
     tex.minFilter = tex.magFilter = THREE.LinearFilter;
@@ -294,8 +295,10 @@ function maskPainter(renderer,size) {
   const data = maps.map(t => t.image.data);
   // Half-open bounds match copyTextureToTexture's source region.
   const dirty = maps.map(() => new THREE.Box2());
+  const painted = [false, false];
   const destination = new THREE.Vector2();
   function mark(layer,x,y) {
+    painted[layer] = true; // 구멍처럼 바이트를 직접 쓴 층도 다음 판에 비운다.
     const {min,max} = dirty[layer];
     min.x = Math.min(min.x,x);
     min.y = Math.min(min.y,y);
@@ -307,9 +310,13 @@ function maskPainter(renderer,size) {
   const moisture = new Float32Array(size*size*2);
   const active = new Set();
   const tile = 32;
-  // Re-population is a byte clear, not eight full-size radial brush strokes.
-  const painted = [false, false];
+  const care = new Care(size, data[0], mark);
+  const lamp = new THREE.DataTexture(care.glow, size, size, THREE.RedFormat);
+  lamp.minFilter = lamp.magFilter = THREE.LinearFilter;
+  let uploaded = 0;
   function clearMasks() {
+    care.reset();
+    uploaded = 0;
     for (let i=0; i<2; i++) {
       if (!painted[i]) continue;
       data[i].fill(0);
@@ -325,10 +332,10 @@ function maskPainter(renderer,size) {
     const left = Math.max(0,Math.ceil(cx-r)), right = Math.min(size-1,Math.floor(cx+r));
     const bottom = Math.max(0,Math.ceil(cy-r)), top = Math.min(size-1,Math.floor(cy+r));
     for (const key of Object.keys(values)) {
-      const id = channels.indexOf(key);
+      const toner = key === 'toner';
+      const id = toner ? 4 : channels.indexOf(key);
       if (id < 0) continue;
       const layer = id >> 2, ch = id & 3, bytes = data[layer];
-      painted[layer] = true;
       const fading = id === 4 || id === 5;
       const val = 255*clamp(values[key]);
       for (let y=bottom; y<=top; y++) {
@@ -338,10 +345,12 @@ function maskPainter(renderer,size) {
           if (d2 >= r*r) continue;
           const t = Math.min(1,(1-Math.sqrt(d2)/r)/.65);
           // Give pus a continuous crown so the centre also catches light.
-          const w = key === 'pus' && val > 0 && mode !== 'sub' ? (1-d2/(r*r))**2 : t*t*(3-2*t);
+          const w = mode === 'bead' ? Math.sqrt(1-d2/(r*r)) :
+            key === 'pus' && val > 0 && mode !== 'sub' ? (1-d2/(r*r))**2 : t*t*(3-2*t);
           const p = y*size+x, k = p*4+ch, a = p*2+ch;
+          if (toner) care.coat(p);
           const old = fading ? moisture[a] : bytes[k];
-          const next = mode === 'set' ? old+(val-old)*w :
+          const next = mode === 'erase' ? 0 : mode === 'set' ? old+(val-old)*w :
                        mode === 'add' ? Math.min(255,old+val*w) :
                        mode === 'sub' ? Math.max(0,old-val*w) : Math.max(old,val*w);
           if (old === next) continue;
@@ -351,6 +360,7 @@ function maskPainter(renderer,size) {
           }
           const byte = Math.round(next);
           if (bytes[k] !== byte) {
+            if (id === 0) care.redAdded += byte - bytes[k];
             bytes[k] = byte;
             mark(layer,x,y);
           }
@@ -359,6 +369,10 @@ function maskPainter(renderer,size) {
     }
   }
   function update(dt) {
+    if (uploaded !== care.revision) {
+      lamp.needsUpdate = true;
+      uploaded = care.revision;
+    }
     if (dt > 0 && active.size) {
       const fx = data[1];
       for (const start of active) {
@@ -397,7 +411,7 @@ function maskPainter(renderer,size) {
       rect.makeEmpty();
     }
   }
-  return { maps, stamp, update, clearMasks };
+  return { maps, lamp, care, stamp, update, clearMasks };
 }
 
 // Apply dependent edits atomically. An unfamiliar shader keeps its original
@@ -470,10 +484,13 @@ function loadSkinPhotos(renderer, uniforms) {
   const loader = new THREE.TextureLoader();
   const anisotropy = renderer.capabilities.getMaxAnisotropy();
   let disposed = false;
+  const loaded = [];
   const photos = [
     new URL('../../assets/skin-cheek.jpg',import.meta.url),
     new URL('../../assets/skin-tzone.jpg',import.meta.url)
   ].map(url => loader.loadAsync(url.href).then(texture => {
+    if (disposed) { texture.dispose(); return; }
+    loaded.push(texture);
     texture.colorSpace = THREE.NoColorSpace; // signed residuals, not sRGB albedo
     texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
     texture.generateMipmaps = true;
@@ -491,7 +508,8 @@ function loadSkinPhotos(renderer, uniforms) {
   });
   return () => {
     disposed = true;
-    for (const photo of photos) photo.then(texture => texture.dispose(),() => {});
+    for (const texture of loaded) texture.dispose();
+    loaded.length = 0;
   };
 }
 
@@ -499,14 +517,14 @@ const skinEdits = [
   [mapChunk, mapChunk+`
     vec4 lesion = texture2D(smLesion,vMapUv);
     vec4 treatment = texture2D(smFx,vMapUv);
-    vec4 fieldData = texture2D(smField,vMapUv);
+    vec4 fieldData = texture2D(roughnessMap,vMapUv);
     float alcohol = treatment.g;
     float film = 1.-(1.-smSteam)*(1.-treatment.r);
     float redPatch = lesion.r*(1.-.45*alcohol);
     float head = lesion.g, plug = lesion.b, crater = lesion.a;
     float stain = treatment.b, wax = treatment.a;
     float irritation = redPatch*mix(.5,1.,smRealism);
-    float cavity = smoothstep(.16,.73,crater);
+    float cavity = smoothstep(.09,1.,crater)*(1.-stain);
     float rim = 1.-smoothstep(0.,.24,abs(crater-.24));
     float core = smoothstep(.28,.75,plug);
     float gloss = max(film,max(wax,stain));
@@ -528,6 +546,11 @@ const skinEdits = [
     float smCrease = max(0.,1.-2.*smShape.g);
     float smRidge = max(0.,2.*(smShape.g-128./255.));
     float smThin = smShape.b;
+    #ifdef SM_BACK
+      // 등 특징 지도의 RG는 예전 자국이다. 시술·확인등 마스크와 섞지 않는다.
+      vec2 smMarks = smFeatures.rg;
+      smFeatures = vec4(0.);
+    #endif
     float smLips = smFeatures.r*(.76+.24*smFeatures.r);
     float smBrow = smFeatures.g, smOrbit = smZones.b;
     float smDark = smFeatures.b;
@@ -578,7 +601,10 @@ const skinEdits = [
     float smLower = smLips*smSpot((smMouth-vec2(0.,-.29))/vec2(.48,.27));
     float smLid = smOrbit*(.68+.32*smThin);
     vec3 skinTone = diffuseColor.rgb;
-    #ifdef SM_ZONES
+    #ifdef SM_BACK
+      skinTone *= 1.+vec3(.05,-.14,-.10)*smZones.g;
+      skinTone *= 1.-vec3(.07,.53,.43)*smMarks.r-vec3(.39,.52,.57)*smMarks.g;
+    #elif defined(SM_ZONES)
       float smForehead = smoothstep(2.,4.6,smFaceXY.y);
       float smBridge = smSpot((smFaceXY-vec2(0.,.35))/vec2(.64,3.2));
       float smNose = smSpot(vec2(smFaceXY.x/1.97,(smFaceXY.y-smLandmarks.x)/.87));
@@ -636,8 +662,9 @@ const skinEdits = [
     // The wider, weaker comedo stamp stains the pore without polishing it.
     skinTone = mix(skinTone,vec3(.105,.078,.063),min(.62,1.55*plug));
     skinTone = mix(skinTone,vec3(.0232,.0152,.011),core);
-    skinTone = mix(skinTone,pink,.24*rim);
-    skinTone *= 1.-.84*cavity;
+    skinTone = mix(skinTone,pink,.48*rim);
+    vec3 smWell = mix(skinTone*vec3(.39,.16,.12),vec3(.009,.0022,.0016),crater*crater);
+    skinTone = mix(skinTone,smWell,cavity);
     skinTone = mix(skinTone,vec3(.82,.655,.343),wax*.49);
     vec3 bloodTone = mix(vec3(.58,.022,.014),vec3(.195,.003,.006),stain*stain);
     skinTone = mix(skinTone,mix(pink,bloodTone,smRealism),stain);
@@ -674,17 +701,18 @@ const skinEdits = [
     smFold *= .092/(1.+.30*length(smFold));
     normal = normalize(normal-vec3((smFold+.19*smBrowGrad)*(1.-smCover),0.));
     // The crown slopes outward and the crater slopes inward.
-    float smCap = head + .13*plug;
+    float smDrop = smoothstep(.36,.96,stain);
+    float smCap = head + .13*plug + .36*smDrop;
     vec2 smCrown = vec2(dFdx(smCap),dFdy(smCap))/max(.001,smPixel);
-    vec2 grad = vec2(dFdx(crater),dFdy(crater));
-    normal = normalize(mix(normal,smSmoothNormal,min(.94,.64*head+.24*film+.62*core+.32*wax))
+    vec2 grad = vec2(dFdx(crater),dFdy(crater))*(1.-stain);
+    normal = normalize(mix(normal,smSmoothNormal,min(.94,.64*head+.24*film+.62*core+.32*wax+.85*smDrop))
                      + vec3(.34*grad/max(.04,length(grad))-.26*smCrown,0.));
   `],
   [physicalChunk, physicalChunk+`
     float smSpecAO = mix(1.,(1.-.88*smAO)*(1.-.63*smCrease),smExposed);
     float smSkinSpec = mix(.56,.82,smNear)*(.86+.22*smOil)*(1.-.78*smPit);
     float smSpec = mix(smSkinSpec,1.,max(max(smCover,gloss),max(smLips,smBrow)));
-    material.specularColor *= smSpec*smSpecAO*(1.-smOcclusion);
+    material.specularColor *= smSpec*smSpecAO*(1.-smOcclusion)*(1.-.94*cavity);
     material.specularF90 *= smSpecAO*(1.-smOcclusion);
     #ifdef USE_SHEEN
       material.sheenColor *= smSpecAO*(1.-smOcclusion);
@@ -693,7 +721,7 @@ const skinEdits = [
       // The oil film follows the pore rims. Wet patches and lesion crowns
       // retain their own smoother highlights on top of the skin.
       float smCoatDetail = mix(.42+.36*smNear,smoothstep(.0,.28,head),max(smCover,gloss));
-      clearcoatNormal = normalize(mix(clearcoatNormal,normal,smCoatDetail));
+      clearcoatNormal = normalize(mix(clearcoatNormal,normal,max(smDrop,smCoatDetail)));
       float smOilCoat = (.014+.074*fieldData.a+.105*smOil)*smBare*(1.-smPit);
       smOilCoat += .045*smLid+.071*smLips+.126*smLower;
       material.clearcoat = clamp(smOilCoat*mix(.62,1.,smNear)*(1.-smDark)*smSpecAO
@@ -719,6 +747,15 @@ const skinEdits = [
     float smShelter = smAO*(1.-.78*smCover);
     reflectedLight.indirectDiffuse *= 1.-vec3(.70,.86,.91)*smShelter;
     reflectedLight.directDiffuse *= 1.-vec3(.14,.24,.28)*smShelter;
+  `],
+  ['#include <opaque_fragment>',`
+    if (smLamp > 0.) {
+      float smSignal = texture2D(smRemaining, vMapUv).r * (1.-step(.025,crater));
+      vec3 smCool = outgoingLight * vec3(.44,.49,.86) + vec3(.012,.008,.048);
+      vec3 smCoral = vec3(1.38,.165,.048) * smSignal;
+      outgoingLight = mix(outgoingLight, smCool + smCoral, smLamp);
+    }
+    #include <opaque_fragment>
   `]
 ];
 
@@ -729,7 +766,7 @@ export function createSkinSmartMaterial(renderer, options = {}) {
   const skin = typeof preset === 'string' ? SKIN_PRESETS[preset] || SKIN_PRESETS.medium : preset;
   const span = worldSize*unitMM;
   const { fields, normals, detail } = bake(renderer,skin,seed,textureSize,span,detailSize);
-  const { maps,stamp,update,clearMasks } = maskPainter(renderer,maskSize);
+  const { maps,lamp,care,stamp,update,clearMasks } = maskPainter(renderer,maskSize);
   const material = new THREE.MeshPhysicalMaterial({
     map: fields.textures[0], normalMap: normals.texture, normalScale: new THREE.Vector2(1.12,1.12),
     roughnessMap: fields.textures[1], roughness: 1, specularIntensity: .51,
@@ -737,7 +774,7 @@ export function createSkinSmartMaterial(renderer, options = {}) {
   });
   const uniforms = {
     smFine: {value:detail.textures[0]}, smWideMap: {value:detail.textures[1]},
-    smLinesMap: {value:detail.textures[2]}, smSpan: {value:span}, smPeriod: {value:tileMM},
+    smLinesMap: {value:detail.textures[2]}, smSpan: {value:span}, smPeriod: {value:options.back ? tileMM*1.43 : tileMM},
     smFeatureMap: {value:featureMap}, smZoneMap: {value:zoneMap},
     smShapeMap: {value:shapeMap}, smHasShape: {value:!!shapeMap},
     smCheek: {value:null}, smTZone: {value:null}, smHasPhotos: {value:false},
@@ -745,7 +782,7 @@ export function createSkinSmartMaterial(renderer, options = {}) {
     smMelanin: {value:skin.melanin},
     smLipColor: {value:new THREE.Color(0xb8655f)}, smBrowColor: {value:new THREE.Color(0x2a1d16)},
     smStubbleColor: {value:new THREE.Color(0x2b2420)}, smStubble: {value:0},
-    smLesion: {value:maps[0]}, smFx: {value:maps[1]}, smField: {value:fields.textures[1]},
+    smLesion: {value:maps[0]}, smFx: {value:maps[1]}, smRemaining: {value:lamp}, smLamp: {value:0},
     smHeat: {value:0}, smSteam: {value:0}, smRealism: {value:clamp(realism)}
   };
   function setFace({lipColor,browColor,stubbleColor,stubble,shapeMap,yTip,mouthY,mouthW,lipFull} = {}) {
@@ -764,6 +801,7 @@ export function createSkinSmartMaterial(renderer, options = {}) {
     if (lipFull > 0) landmarks.w = lipFull;
   }
   setFace(face);
+  if (options.back) material.defines.SM_BACK = 1;
   if (featureMap) material.defines.SM_FEATURES = 1;
   if (zoneMap) material.defines.SM_ZONES = 1;
   install(material,'skin',`
@@ -773,14 +811,16 @@ export function createSkinSmartMaterial(renderer, options = {}) {
     uniform vec4 smLandmarks;
     uniform vec3 smLipColor, smBrowColor, smStubbleColor;
     uniform float smStubble, smSpan, smPeriod, smMelanin;
-    uniform sampler2D smLesion, smFx, smField;
+    uniform sampler2D smLesion, smFx, smRemaining;
+    uniform float smLamp;
     uniform float smHeat, smSteam, smRealism;
     float smThrough = 0.;
     vec3 smBroadNormal = vec3(0.);
     float smSpot(vec2 d) { return exp2(-dot(d,d)); }
   `,skinEdits,uniforms);
   const releasePhotos = loadSkinPhotos(renderer,uniforms);
-  function setGlobal({heat,steam,realism}) {
+  function setGlobal({heat,steam,realism,inspection}) {
+    if (inspection !== undefined) uniforms.smLamp.value = clamp(inspection);
     if (heat !== undefined) uniforms.smHeat.value = clamp(heat);
     if (steam !== undefined) uniforms.smSteam.value = clamp(steam);
     if (realism !== undefined) uniforms.smRealism.value = clamp(realism);
@@ -791,9 +831,10 @@ export function createSkinSmartMaterial(renderer, options = {}) {
     fields.dispose();
     normals.dispose();
     detail.dispose();
+    lamp.dispose();
     maps.forEach(t => t.dispose());
   }
-  return { material,stamp,clearMasks,setGlobal,setFace,update,dispose };
+  return { material,care,stamp,clearMasks,setGlobal,setFace,update,dispose };
 }
 
 const sebumCache = new Map();

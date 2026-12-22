@@ -2,7 +2,7 @@
 import * as THREE from 'three';
 import { riseRate } from './micro.js';
 import { AttachedPieces } from './microRenderer.js';
-import { longBreak, workSpecial } from './special.js';
+import { longBreak, workSpecial, canRelease, stageLength } from './special.js';
 
 const HALF = 0.35, DEPTH = 0.14;
 export const PILE_CAP = 150;
@@ -58,7 +58,7 @@ export function startPush({ x, y }, dir) {
 }
 
 export function availableLength(m) {
-  return m.remaining + (m.continuation?.chunk || 0);
+  return stageLength(m, m.remaining + (m.continuation?.chunk || 0));
 }
 
 function leave(pr, m, c, ctx) {
@@ -72,6 +72,7 @@ function leave(pr, m, c, ctx) {
     let length = Math.min(total, raised * (1.25 - fast * 0.66));
     if (m.type === 'long') length = longBreak(m, pr.tool, c.speed)
       ? Math.max(c.initial, Math.min(length, total * 0.52)) : total;
+    if (m.type === 'cyst') length = Math.max(length, m.continuation?.chunk || 0);
     if (total - length < 0.025) length = total;
     if (c.tube !== m) c.tube.batch?.remove(c.tube);
     ctx.collect(m, length);
@@ -106,7 +107,7 @@ function sample(pr, frame, ctx, distance, dt) {
     if (Math.hypot(m.x - x, m.y - y) > 0.41) pr.touched.delete(m);
   }
   function contact(m) {
-    if (m.state === 'done' || pr.cut.has(m) || (m.needle && !m.opened) || m.type === 'hairy') return;
+    if (m.state === 'done' || pr.cut.has(m) || !canRelease(m, ctx.heat) || m.type === 'hairy') return;
     const dx = m.x - x, dy = m.y - y;
     const side = (dx * f.y - dy * f.x) / n.z;
     const ahead = (dy * w.x - dx * w.y) / n.z;
@@ -124,6 +125,7 @@ function sample(pr, frame, ctx, distance, dt) {
     const rate = riseRate(m, pr.pressure, ctx.heat, 0.65 * Math.abs(side) / HALF);
     if (!c && (!rate || !motion)) return;
     if (!c) {
+      if (m.needle && !m.opened) ctx.open(m);
       const micro = m.type === 'micro';
       const initial = micro ? m.extracted : (m.continuation?.chunk || m.remnant?.extracted || 0);
       const tube = micro ? m : { ...m, dark: m.dark || 0.2, extracted: initial, settle: 0, curl: 0 };
