@@ -567,6 +567,7 @@ const skinEdits = [
     // Different orientation, period and low frequency warp keep the two
     // photographs from repeating in lockstep. Never add a second set of pits.
     vec3 smPhoto = vec3(0.);
+    #ifndef SM_LITE
     if (smHasPhotos) {
       vec2 smWarp = .026*(fieldData.ba-.5);
       vec3 smDryPhoto = texture2D(smCheek,smTile+smWarp).rgb;
@@ -574,7 +575,17 @@ const skinEdits = [
       float smZoneMix = .12+.76*saturate(.64*smWide+.55*smOil+.31*(fieldData.b-.5));
       smPhoto = (mix(smDryPhoto,smOilPhoto,smZoneMix)-128./255.)*smNear;
     }
+    #endif
     float smGrain = dot(smPhoto,vec3(.27,.59,.14));
+    #ifdef SM_LITE
+    // 한 방향만 읽되 넓은 모공과 수염의 피복률은 같은 타일에서 유지한다.
+    vec2 smUV = smTile + .042 * (fieldData.ba - .5);
+    vec4 smFineA = texture2D(smFine,smUV), smWideA = texture2D(smWideMap,smUV);
+    vec3 smA = mix(smFineA.rgb,smWideA.rgb,smWide);
+    vec2 smSlope = smA.xy*2.-1.;
+    float smOpening = smA.b;
+    vec4 smLines = vec4(.5,.5,0.,.5);
+    #else
     float smBlend = smoothstep(.46,.54,fieldData.b);
     vec4 smFineA = texture2D(smFine,smTile), smFineB = texture2D(smFine,smOther);
     vec4 smWideA = texture2D(smWideMap,smTile), smWideB = texture2D(smWideMap,smOther);
@@ -584,16 +595,21 @@ const skinEdits = [
     vec2 smSlope = mix(smA.xy*2.-1.,(smB.xy*2.-1.)*smRot,smBlend);
     float smOpening = mix(smA.b,smB.b,smBlend);
     vec4 smLines = texture2D(smLinesMap,smTile+fieldData.ba*.034);
+    #endif
     float smPit = max(0.,.65-smOpening)*smPores*smNear;
     float smCapillary = smLines.b*smWide*smBare*smNear;
     float smBeard = saturate(smFeatures.a*smStubble*smPores*(.78+.44*fieldData.b));
     // Alpha holds shaft coverage and coverage-weighted random rank. Thin
     // individual follicles up close, then converge to mean coverage at a distance.
+    #ifdef SM_LITE
+    float smStub = smFineA.a * smBeard;
+    #else
     vec2 smShaft = vec2(smFineA.a,smFineB.a);
     vec2 smRank = vec2(smWideA.a,smWideB.a)/max(smShaft,vec2(.004));
     vec2 smVisible = smoothstep(0.,.10,vec2(smBeard)-.80*smRank);
     vec2 smStubs = smShaft*mix(vec2(smBeard),smVisible,smNear);
     float smStub = mix(smStubs.x,smStubs.y,smBlend);
+    #endif
     // Face UVs span [-12.5,12.5] x [-14.5,10.5]. Locate the broad pigment
     // fields in that frame so their scale is independent of camera distance.
     vec2 smFaceXY = vMapUv*25.-vec2(12.5,14.5);
@@ -687,11 +703,16 @@ const skinEdits = [
     roughnessFactor = max(.145,roughnessFactor-.049*irritation-.065*alcohol);
     roughnessFactor = mix(roughnessFactor,.31,head);
     roughnessFactor = mix(roughnessFactor,.19,gloss*.86);
+    #ifdef SM_LITE
+      roughnessFactor = max(.145,roughnessFactor - .027*smOil - .024*film);
+    #endif
   `],
   [normalChunk, `
     vec3 smSmoothNormal = normal;
     smBroadNormal = normal;
+    #ifndef SM_LITE
   `+normalChunk+`
+    #endif
     #ifdef USE_NORMALMAP_TANGENTSPACE
       normal = normalize(normal + tbn*vec3(smMicro*normalScale*smNear*(1.-smDark),0.));
     #endif
@@ -747,8 +768,21 @@ const skinEdits = [
     float smShelter = smAO*(1.-.78*smCover);
     reflectedLight.indirectDiffuse *= 1.-vec3(.70,.86,.91)*smShelter;
     reflectedLight.directDiffuse *= 1.-vec3(.14,.24,.28)*smShelter;
+    #ifdef SM_LITE
+      reflectedLight.directDiffuse *= 1.-.19*smShelter;
+    #endif
   `],
   ['#include <opaque_fragment>',`
+    #ifdef SM_LITE
+      // 피부 UV에 투영하는 타원 데칼 하나. 두 손끝은 축을 접어서 동시에 표시한다.
+      if (smPad.w > 0.) {
+        vec2 d = (vMapUv-smContact.xy)*smSpan/smUnit;
+        vec2 p = vec2(dot(d,smPad.xy),dot(d,vec2(-smPad.y,smPad.x)));
+        p.x = abs(p.x)-smPad.z;
+        p *= smContact.zw;
+        outgoingLight *= 1.-smPad.w*(1.-smoothstep(.015,1.,dot(p,p)));
+      }
+    #endif
     if (smLamp > 0.) {
       float smSignal = texture2D(smRemaining, vMapUv).r * (1.-step(.025,crater));
       vec3 smCool = outgoingLight * vec3(.44,.49,.86) + vec3(.012,.008,.048);
@@ -783,6 +817,7 @@ export function createSkinSmartMaterial(renderer, options = {}) {
     smLipColor: {value:new THREE.Color(0xb8655f)}, smBrowColor: {value:new THREE.Color(0x2a1d16)},
     smStubbleColor: {value:new THREE.Color(0x2b2420)}, smStubble: {value:0},
     smLesion: {value:maps[0]}, smFx: {value:maps[1]}, smRemaining: {value:lamp}, smLamp: {value:0},
+    smContact: {value:new THREE.Vector4()}, smPad: {value:new THREE.Vector4()}, smUnit: {value:unitMM},
     smHeat: {value:0}, smSteam: {value:0}, smRealism: {value:clamp(realism)}
   };
   function setFace({lipColor,browColor,stubbleColor,stubble,shapeMap,yTip,mouthY,mouthW,lipFull} = {}) {
@@ -813,12 +848,41 @@ export function createSkinSmartMaterial(renderer, options = {}) {
     uniform float smStubble, smSpan, smPeriod, smMelanin;
     uniform sampler2D smLesion, smFx, smRemaining;
     uniform float smLamp;
+    #ifdef SM_LITE
+      uniform vec4 smContact, smPad;
+      uniform float smUnit;
+    #endif
     uniform float smHeat, smSteam, smRealism;
     float smThrough = 0.;
     vec3 smBroadNormal = vec3(0.);
     float smSpot(vec2 d) { return exp2(-dot(d,d)); }
   `,skinEdits,uniforms);
-  const releasePhotos = loadSkinPhotos(renderer,uniforms);
+  let releasePhotos = null;
+  function setLite(lite) {
+    if (lite) material.defines.SM_LITE = 1;
+    else delete material.defines.SM_LITE;
+    // Three의 USE_CLEARCOAT, USE_SHEEN 정의도 함께 제거한다.
+    material.clearcoat = lite ? 0 : .2;
+    material.sheen = lite ? 0 : .085;
+    material.specularIntensity = lite ? .60 : .51;
+    material.needsUpdate = true;
+    if (!lite && !releasePhotos) releasePhotos = loadSkinPhotos(renderer,uniforms);
+    if (lite && releasePhotos) {
+      releasePhotos();
+      releasePhotos = null;
+      uniforms.smCheek.value = uniforms.smTZone.value = null;
+      uniforms.smHasPhotos.value = false;
+    }
+  }
+  setLite(!!options.lite);
+  function contact(u, v, rx, ry, angle, spread, height) {
+    const pad = uniforms.smPad.value;
+    if (u === undefined) { pad.w = 0; return; }
+    const lift = Math.max(0, height);
+    const blur = 1 + lift * 1.3;
+    uniforms.smContact.value.set(u, v, 1/(rx*blur), 1/(ry*blur));
+    pad.set(Math.cos(angle), Math.sin(angle), spread, .43/(1+lift*8));
+  }
   function setGlobal({heat,steam,realism,inspection}) {
     if (inspection !== undefined) uniforms.smLamp.value = clamp(inspection);
     if (heat !== undefined) uniforms.smHeat.value = clamp(heat);
@@ -826,7 +890,7 @@ export function createSkinSmartMaterial(renderer, options = {}) {
     if (realism !== undefined) uniforms.smRealism.value = clamp(realism);
   }
   function dispose() {
-    releasePhotos();
+    releasePhotos?.();
     material.dispose();
     fields.dispose();
     normals.dispose();
@@ -834,7 +898,7 @@ export function createSkinSmartMaterial(renderer, options = {}) {
     lamp.dispose();
     maps.forEach(t => t.dispose());
   }
-  return { material,care,stamp,clearMasks,setGlobal,setFace,update,dispose };
+  return { material,care,stamp,clearMasks,setGlobal,setFace,setLite,contact,update,dispose };
 }
 
 const sebumCache = new Map();

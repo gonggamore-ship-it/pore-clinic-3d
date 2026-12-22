@@ -3,8 +3,8 @@ import { applyClinicEnvironment } from './env.js';
 
 export const QUALITY = ['자동', '낮음', '보통', '높음'].map(label => ({ label }));
 export const LEVELS = [
-  { ratio: 1, shadow: 512, skin: 2, props: 2.5, hair: 0.48, room: 512, micro: 320, texture: 1024, zone: 512 },
-  { ratio: 1.5, shadow: 1024, skin: 1.5, props: 1.6, hair: 0.75, room: 1024, micro: 800, texture: 1536, zone: 768 },
+  { ratio: 0.75, shadow: 0, skin: 2, props: 2.5, hair: 0.24, room: 512, micro: 320, texture: 1024, zone: 512 },
+  { ratio: 1.5, shadow: 512, skin: 1.5, props: 1.6, hair: 0.75, room: 1024, micro: 800, texture: 1536, zone: 768 },
   { ratio: 2, shadow: 2048, skin: 1, props: 1, hair: 1, room: 2048, micro: Infinity, texture: 2048, zone: 1024 },
 ];
 
@@ -12,23 +12,22 @@ export function initialLevel(nav, width, height, coarse) {
   const touch = nav.maxTouchPoints > 0 || coarse;
   const small = Math.min(width, height) <= 540;
   const cores = nav.hardwareConcurrency || 6, ram = nav.deviceMemory || 6;
-  if (cores <= 4 || ram <= 3 || (touch && small && (ram <= 4 || cores <= 6))) return 0;
+  if (cores <= 4 || ram <= 3 || (touch && small)) return 0;
   return touch || small || cores < 8 || ram < 8 ? 1 : 2;
 }
 
 // 탭 복귀, 손님 교체, 캡처 등 단발성 지연은 제외하고 느린 프레임의 비율을 본다.
 export class FrameBudget {
-  constructor() { this.reset(true); }
-  reset(first = false) {
+  constructor() { this.reset(); }
+  reset() {
     this.time = this.frames = this.slow = 0;
-    this.first = first;
   }
   sample(dt) {
     if (!(dt > 0) || dt > 0.5) return false;
     this.time += dt;
     this.frames++;
-    if (dt > (this.first ? 0.028 : 0.034)) this.slow++;
-    if (this.time < (this.first ? 2.8 : 4.5)) return false;
+    if (dt > 0.028) this.slow++;
+    if (this.time < 1.2) return false;
     const down = this.slow > this.frames * 0.65;
     this.reset();
     return down;
@@ -70,9 +69,6 @@ export function gridDetail(geo, stride, inside = null) {
     geo.setDrawRange(0, src.length);
   } else {
     const row = nx + 1;
-    // 잘려 있는 머리 타월·가운의 안쪽 빈칸을 다시 메우지 않는다.
-    const used = inside ? null : new Uint8Array(row * (ny + 1));
-    if (used) for (let i = 0; i < src.length; i += 6) used[src[i]] = 1;
     // 소품의 잘린 단(얼굴 둘레의 머리 타월 단, 옷깃)이 걸친 칸은 원래 삼각형을 그대로 쓴다.
     // 성긴 사각형으로 덮으면 단이 톱니처럼 보인다(저화질 전체 보기에서 얼굴 둘레).
     const cellsOf = inside ? null : cellBuckets(src, row, nx, ny);
@@ -81,7 +77,7 @@ export function gridDetail(geo, stride, inside = null) {
     function triangle(a, b, c) {
       // 원본 소품의 잘린 경계는 정점이 옷깃·타월 단으로 이동한다.
       // 간격을 넓히며 겹치거나 안으로 접힌 경계 조각만 제외한다.
-      if (used && (xy[3*b] - xy[3*a]) * (xy[3*c+1] - xy[3*a+1]) <=
+      if (!inside && (xy[3*b] - xy[3*a]) * (xy[3*c+1] - xy[3*a+1]) <=
           (xy[3*b+1] - xy[3*a+1]) * (xy[3*c] - xy[3*a])) return;
       out[count++] = a; out[count++] = b; out[count++] = c;
     }
@@ -105,7 +101,7 @@ export function gridDetail(geo, stride, inside = null) {
               const k = cy * nx + cx;
               for (let q = cellsOf.start[k]; q < cellsOf.start[k + 1]; q++) {
                 const t = 3 * cellsOf.tris[q];
-                out[count++] = src[t]; out[count++] = src[t + 1]; out[count++] = src[t + 2];
+                triangle(src[t], src[t + 1], src[t + 2]);
               }
             }
           }
@@ -142,25 +138,60 @@ export function hairDetail(group, ratio) {
   }
 }
 
-export function sceneDetail(q, { renderer, key, surface, facialHair, headWrap, gown, pillow, towel, microRenderer }) {
+// 보통 화질의 PCF는 시야 밖에서 드리우는 그림자도 필요하다. 남는 인덱스 공간에
+// 성긴 전체 격자를 두고 그림자 패스에서만 선택한다. 위치·법선은 그대로 공유한다.
+function prepareGrid(mesh, stride, inside, pcf) {
+  const geo = mesh.geometry;
+  delete mesh.onBeforeShadow;
+  delete mesh.onAfterShadow;
+  mesh.material.shadowSide = pcf ? THREE.FrontSide : null;
+  geo.index.clearUpdateRanges();
+  let shadow;
+  if (pcf && mesh.castShadow) {
+    gridDetail(geo, 3, inside);
+    shadow = geo.index.array.slice(0, geo.drawRange.count);
+  }
+  gridDetail(geo, stride, inside);
+  if (!shadow) return true;
+  const offset = geo.drawRange.count;
+  // 잘린 경계가 너무 복잡한 경우 이 메시만 항상 전체를 그린다.
+  if (offset + shadow.length > geo.index.count) return false;
+  const count = shadow.length;
+  geo.index.array.set(shadow, offset);
+  let viewCount;
+  mesh.onBeforeShadow = () => {
+    viewCount = geo.drawRange.count;
+    geo.setDrawRange(offset, count);
+  };
+  mesh.onAfterShadow = () => geo.setDrawRange(0, viewCount);
+  return true;
+}
+
+export function sceneDetail(q, { renderer, key, surface, skinMesh, facialHair, headWrap, gown, pillow, towel, microRenderer }) {
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, q.ratio));
-  if (key.shadow.mapSize.x !== q.shadow) {
+  const shadows = renderer.shadowMap;
+  shadows.enabled = key.castShadow = q.shadow > 0;
+  shadows.autoUpdate = false;
+  shadows.needsUpdate = shadows.enabled;
+  shadows.type = q.shadow === 2048 ? THREE.VSMShadowMap : THREE.PCFShadowMap;
+  if (!shadows.enabled || key.shadow.mapSize.x !== q.shadow) {
     for (const slot of ['map', 'mapPass']) {
       key.shadow[slot]?.dispose();
       key.shadow[slot] = null;
     }
-    key.shadow.mapSize.set(q.shadow, q.shadow);
+    if (shadows.enabled) key.shadow.mapSize.set(q.shadow, q.shadow);
   }
-  key.shadow.blurSamples = q.shadow === 512 ? 6 : q.shadow === 1024 ? 10 : 16;
-  if (surface.base0) {
-    gridDetail(surface.geometry, q.skin, surface.inside);
-    if (facialHair) hairDetail(facialHair.group, q.hair);
-    gridDetail(headWrap.mesh.geometry, q.props);
-    gridDetail(gown.mesh.geometry, q.props);
+  key.shadow.blurSamples = 16;
+  const pcf = q.shadow === 512;
+  const grids = [skinMesh, headWrap.mesh, gown.mesh, pillow.mesh].filter(mesh =>
+    mesh === skinMesh ? prepareGrid(mesh, q.skin, surface.inside, pcf) : prepareGrid(mesh, q.props, null, pcf));
+  if (facialHair) {
+    hairDetail(facialHair.group, q.hair);
+    for (const mesh of facialHair.group.children) mesh.castShadow = false;
   }
-  gridDetail(pillow.mesh.geometry, q.props);
   gridDetail(towel.geo, q.skin);
   microRenderer.limit = q.micro;
+  return grids;
 }
 
 // 작은 파노라마를 먼저 만들어 반사와 배경에 공유한다. 원본 크기는 기존 로더를 사용한다.

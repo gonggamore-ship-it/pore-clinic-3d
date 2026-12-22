@@ -155,6 +155,8 @@ export class Tools {
    */
   update(dt, s) {
     const S = this.surface;
+    const shadow = s.contact;
+    shadow?.();
     if (this.tool === 'uv') {
       this.group.visible = true;
       this.ring.visible = false;
@@ -180,13 +182,14 @@ export class Tools {
         pos.setXYZ(i, x, y, S.heightAt(x, y) + 0.012);
       }
       pos.needsUpdate = true;
-      this.ring.material.opacity = 0.41 + 0.06 * Math.sin(performance.now() * 0.006);
+      this.ring.material.opacity = 0.43;
     }
 
     if (this.tool === 'finger') {
       // 조준 중에는 넓게 벌려 들고, 누르면 지문면으로 피부를 눌러 모음
       const hover = s.pressing ? 0 : 0.7;
       const spread = fingerSpread(p) + hover * 0.55;
+      shadow?.(...S.toUV(cx, cy), 0.56, 0.42, s.axis, spread, hover + 0.05 * (1 - p));
       const ax = Math.cos(s.axis), ay = Math.sin(s.axis);
       const R = this.fingerR;
       this.fingers.forEach((f, i) => {
@@ -201,12 +204,17 @@ export class Tools {
       });
     } else if (this.tool === 'vacuum') {
       this.vacuum.pose(S, cx, cy, s.radius, s.pressing);
+      shadow?.(...S.toUV(cx, cy), s.radius + 0.13, s.radius + 0.13, 0, 0, s.pressing ? 0.005 : 0.15);
     } else if (this.tool === 'tweezers') {
       this.tweezers.pose(dt, S, cx, cy, s.press);
+      const tip = this.tweezers.group.position;
+      shadow?.(...S.toUV(tip.x, tip.y), 0.23, 0.14, 0.6, 0, tip.z - S.heightAt(tip.x, tip.y));
     } else if (this.tool === 'spatula') {
       this.spatula.update(S, cx, cy, s.dragDir, s.pile);
+      shadow?.(...S.toUV(cx, cy), 0.49, 0.23, s.dragDir - Math.PI / 2, 0, s.pile ? 0.011 : 0.18);
     } else if (this.tool === 'extractor') {
       const lift = s.pressing ? -0.025 * p : 0.14;
+      shadow?.(...S.toUV(cx, cy), 0.31, 0.28, s.axis, 0, lift + 0.03);
       this.extractor.position.set(cx, cy, S.heightAt(cx, cy) + 0.03 + lift);
       this.extractor.quaternion.setFromUnitVectors(UP, n);
       this.extractor.rotateZ(s.axis + 0.6);
@@ -216,11 +224,14 @@ export class Tools {
       const dir = _v.set(0.35, -0.45, 1).normalize();
       alignY(this.needle, dir);
       const lift = 0.35 * (1 - k) - 0.05 * k;
+      shadow?.(...S.toUV(tx, ty), 0.14, 0.1, -0.8, 0, lift);
       this.needle.position.set(tx, ty, S.heightAt(tx, ty)).addScaledVector(dir, lift);
     } else if (this.tool === 'toner' || this.tool === 'cold') {
       this.care.pose(this.tool, S, cx, cy, s);
+      shadow?.(...S.toUV(cx, cy), 1.08, 0.96, 0, 0, s.pressing ? 0.038 : 0.25);
     } else if (this.tool === 'cotton') {
       const tx = s.point.x, ty = s.point.y;
+      shadow?.(...S.toUV(tx, ty), 0.94, 0.88, 0, 0, s.pressing ? 0.015 : 0.18);
       this.cotton.position.set(tx, ty, S.heightAt(tx, ty) + (s.pressing ? 0.1 : 0.28));
       this.cotton.quaternion.setFromUnitVectors(UP, S.normalAt(tx, ty));
       this.cotton.scale.set(1, 1, s.pressing ? 0.8 : 1);
@@ -230,6 +241,7 @@ export class Tools {
       const ang = -0.35 + (s.dragDir || 0) * 0.15;
       const ca = Math.cos(ang), sa = Math.sin(ang);
       const lift = s.pressing ? 0.03 : 0.35;
+      shadow?.(...S.toUV(tx, ty), 1.35, 1.08, ang, 0, lift);
       const squash = s.pressing ? 0.35 : 1;
       const P = this.wipe.geometry.attributes.position.array, Rr = this.wipeRest;
       for (let i = 0; i < P.length; i += 3) {

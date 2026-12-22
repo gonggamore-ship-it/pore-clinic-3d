@@ -4,9 +4,18 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <title>꾹! 모공 클리닉 3D</title>
-<meta name="claude:search" content="3D 블랙헤드·여드름 짜기 시뮬레이션 게임. 블랙헤드 양과 피지 길이를 고르고, 스팀 타월로 피부를 데운 뒤 코를 꾹 눌러 여러 모공의 피지를 함께 뺍니다. 얼굴을 돌려 살펴보고 바늘·소독솜·물티슈로 마무리하면 전후 비교 이미지와 점수가 나옵니다.">
-<meta name="description" content="3D 블랙헤드·여드름 짜기 게임 — 스팀, 압출, 소독까지.">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='28' fill='%23f0b89a'/%3E%3Ccircle cx='32' cy='32' r='9' fill='%23fff1cf'/%3E%3Ccircle cx='32' cy='32' r='4' fill='%233a2a20'/%3E%3C/svg%3E">
+<meta name="claude:search" content="3D 블랙헤드·여드름·등드름 짜기 시뮬레이션 게임. 손님 20명 중 한 명을 골라 얼굴이나 등에 블랙헤드 양과 놓을 부위를 정하고, 스팀 타월로 데운 뒤 손가락·주걱·압출기·흡입기·핀셋·모공 팩으로 피지를 뺍니다. 물티슈·소독솜·토너·차가운 솜으로 마무리하고 확인등으로 남은 피지를 보면 전후 비교 이미지와 점수가 나옵니다.">
+<meta name="description" content="블랙헤드·피지 짜기 3D 게임. 스팀으로 데우고 손가락·주걱·흡입기·모공 팩으로 쏙! 얼굴과 등드름까지, 손님 20명.">
+<meta name="theme-color" content="#0d0d0e">
+<meta name="apple-mobile-web-app-title" content="모공 클리닉">
+<meta property="og:type" content="website">
+<meta property="og:locale" content="ko_KR">
+<meta property="og:site_name" content="꾹! 모공 클리닉 3D">
+<meta property="og:title" content="꾹! 모공 클리닉 3D">
+<meta property="og:description" content="블랙헤드·피지 짜기 3D 게임. 스팀으로 데우고 꾹 눌러서 쏙 빼고 슥 닦기.">
+<meta property="og:url" content="https://gonggamore-ship-it.github.io/pore-clinic-3d/">
+<meta name="twitter:card" content="summary">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='28' fill='%23f2f2f2'/%3E%3Ccircle cx='32' cy='32' r='9' fill='%23888888'/%3E%3Ccircle cx='32' cy='32' r='4' fill='%23111111'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="css/style.css">
 <script type="importmap">
 {
@@ -21,104 +30,122 @@
 <div id="app">
   <canvas id="c"></canvas>
   <div id="touch-aim" class="hidden" aria-hidden="true"></div>
-  <div class="vignette"></div>
+  <pre id="perf" class="hidden" aria-hidden="true"></pre>
 
   <div id="loading" class="loading">
     <div class="spinner"></div>
     <span id="loading-text">피부 결을 만드는 중…</span>
   </div>
 
-  <!-- 타이틀 -->
   <section id="scr-title" class="screen hidden">
-    <div class="title-card">
-      <div class="badge">3D 스킨 클리닉</div>
-      <h1>꾹! 모공 클리닉</h1>
-      <p class="sub">스팀으로 데우고 · 꾹 눌러서 · 쏙 빼고 · 슥 닦기</p>
-      <button id="btn-start" class="btn primary big">시작</button>
-      <p class="tiny">
-        타월을 치우고 피부를 꾹 누르면 피지가 한꺼번에 쏙!<br>
-        한 손가락으로 도구 사용 · 두 손가락으로 이동과 확대<br>
-        「돌려 보기」로 옆면까지 · N 시작 부위 · 0 전체
-      </p>
+    <h1><svg viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="13"/><circle cx="16" cy="16" r="7"/><circle cx="16" cy="16" r="1" fill="currentColor"/></svg>꾹! 모공 클리닉</h1>
+    <div class="title-actions">
+      <button id="btn-start" class="btn primary">시작<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></button>
+      <p>한 손가락으로 꾹 누르고 두 손가락으로 확대해요</p>
     </div>
   </section>
 
-  <!-- 손님/설정 -->
-  <section id="scr-setup" class="sheet hidden">
+  <section id="scr-setup" class="sheet hidden" aria-label="시술 준비">
+    <header class="setup-head">
+      <button id="btn-prev" aria-label="이전 단계"><svg viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></svg></button>
+      <div id="step-dots" class="dots" role="img"><i></i><i></i><i></i></div>
+      <b id="point-balance"></b>
+    </header>
     <div class="sheet-inner">
+      <div class="step-heading">
+        <h2 id="step-name" aria-live="polite">손님</h2>
+        <span id="step-detail"></span>
+      </div>
+      <p id="customer-line"></p>
       <div class="setup-scroll" id="setup-scroll">
-      <div class="setup-head"><h2>오늘의 손님</h2><b id="point-balance"></b></div>
-      <p id="save-note" class="hidden"></p>
-      <div id="customer-list" class="cards" role="group" aria-label="손님 선택, 옆으로 밀어 더 보기"></div>
-      <p id="customer-line" class="line"></p>
-      <div class="row"><span>시술 부위</span><div class="seg" id="seg-site" role="group" aria-label="시술 부위"></div></div>
-      <div class="zone-title">놓을 부위 <small>여러 곳을 골라도 돼요</small></div>
-      <div id="zone-list" role="group" aria-label="놓을 부위"></div>
-      <div class="row density-row">
-        <label for="density">블랙헤드 양 <output id="density-note" class="note" for="density"></output></label>
-        <div class="density-control">
-          <input id="density" type="range" min="0" max="3" step="1" value="1">
-          <div id="density-labels" aria-hidden="true"></div>
+        <div class="setup-step">
+          <p id="save-note" class="hidden"></p>
+          <div id="customer-list" role="group" aria-label="손님 선택"></div>
+        </div>
+        <div class="setup-step hidden">
+          <div class="row"><span>시술 부위</span><div class="seg" id="seg-site" role="group" aria-label="시술 부위"></div></div>
+          <div class="zone-title">놓을 부위 <small>여러 곳을 골라도 돼요</small></div>
+          <div id="zone-list" role="group" aria-label="놓을 부위"></div>
+          <div class="density-row">
+            <label for="density">블랙헤드 양 <output id="density-note" for="density"></output></label>
+            <input id="density" type="range" min="0" max="3" step="1" value="1">
+            <div id="density-labels" aria-hidden="true"></div>
+          </div>
+        </div>
+        <div class="setup-step hidden">
+          <div class="row"><span>피지 길이</span><div class="seg" id="seg-amount"></div></div>
+          <div class="row"><span>화이트헤드·화농</span><div class="seg" id="seg-white"></div></div>
+          <div class="row"><span>특이한 피지</span><div class="seg" id="seg-special"></div></div>
+          <div class="row"><span>빈 모공 크기</span><div class="seg" id="seg-pore" aria-label="빈 모공 크기"></div></div>
+          <div class="row"><span>피</span><div class="seg" id="seg-blood" aria-label="피"></div></div>
+          <details id="advanced">
+            <summary>고급 설정 <svg viewBox="0 0 24 24"><path d="m5 9 7 7 7-7"/></svg></summary>
+            <div class="row"><span>표현</span><div class="seg" id="seg-real"></div></div>
+            <div class="row"><span>화질 <small id="quality-note"></small></span><div class="seg" id="seg-quality"></div></div>
+            <p id="aa-note">가장자리 다듬기는 다시 시작하면 적용돼요.</p>
+            <div class="row"><span>손가락 위로 조준</span><div class="seg" id="seg-aim"></div></div>
+          </details>
         </div>
       </div>
-      <div class="row"><span>피지 길이</span><div class="seg" id="seg-amount"></div></div>
-      <div class="row"><span>화이트헤드·화농</span><div class="seg" id="seg-white"></div></div>
-      <div class="row"><span>특이한 피지</span><div class="seg" id="seg-special"></div></div>
-      <div class="row"><span>빈 모공 크기</span><div class="seg" id="seg-pore" aria-label="빈 모공 크기"></div></div>
-      <div class="row"><span>피</span><div class="seg" id="seg-blood" aria-label="피"></div></div>
-      <div class="row"><span>표현</span><div class="seg" id="seg-real"></div></div>
-      <div class="row"><span>화질 <small class="note" id="quality-note"></small></span><div class="seg" id="seg-quality"></div></div>
-      <div class="row"><span>손가락 위로 조준</span><div class="seg" id="seg-aim"></div></div>
-      </div>
-      <button id="btn-towel" class="btn primary wide">스팀 타월 올리기</button>
+      <footer class="actions">
+        <button id="btn-next" class="btn primary">다음</button>
+        <button id="btn-towel" class="btn primary hidden">스팀 타월 올리기</button>
+      </footer>
     </div>
     <div id="setup-toast" class="toast" role="status"></div>
   </section>
 
-  <!-- 플레이 HUD -->
   <section id="hud" class="hidden">
     <div class="hud-top">
-      <button class="pill" id="hud-count" title="남은 피지에 확인등 비추기">
+      <button id="hud-count" title="남은 피지에 확인등 비추기">
         <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6M7 10a3 3 0 0 1 3-3"/></svg>
-        남음 <b id="hud-left">0</b> · 뺀 것 <b id="hud-done">0</b>
+        남음 <b id="hud-left">0</b>
       </button>
-      <div class="heat">
-        <span>피부 온도</span>
+      <div class="heat" title="피부 온도">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 13V5a3 3 0 0 1 6 0v8a5 5 0 1 1-6 0ZM12 9v8"/></svg>
         <div class="bar"><i id="heat-bar"></i></div>
       </div>
-      <div class="view-buttons">
-        <button id="btn-orbit" class="btn ghost" aria-pressed="false" title="드래그로 시점 돌리기 (Alt 또는 Shift + 드래그)">돌려 보기</button>
-        <button id="btn-nose" class="btn ghost" title="코로 돌아가기 (N)">코로</button>
-        <button id="btn-full" class="btn ghost" title="얼굴 전체 보기 (0)">전체</button>
-      </div>
-      <button id="btn-finish" class="btn ghost">마무리</button>
+      <button id="btn-finish" class="btn">마무리</button>
     </div>
-
     <div class="notices">
       <div id="hud-uv" class="pill hidden" role="status"></div>
-      <div id="hud-record" class="pill hidden" role="status"></div>
       <div id="hud-strip" class="pill hidden" role="status"></div>
       <div id="toast" class="toast" role="status"></div>
     </div>
-    <div id="towel-panel" class="towel-panel hidden">
-      <p id="towel-text">따끈한 스팀으로 모공을 여는 중…</p>
+    <div class="view-buttons">
+      <button id="btn-orbit" aria-pressed="false" title="드래그로 시점 돌리기 (Alt 또는 Shift + 드래그)">
+        <svg viewBox="0 0 24 24"><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M5 9c-4 1-4 5 0 6 5 2 14 1 16-2 1-2-1-3-3-4m1-3-2 3 3 2"/></svg>
+        돌려 보기</button>
+      <button id="btn-nose" title="코로 돌아가기 (N)">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7.5"/><path d="M12 2v5m0 10v5M2 12h5m10 0h5"/><circle cx="12" cy="12" r="1"/></svg>
+        <span id="focus-label">코로</span></button>
+      <button id="btn-full" title="얼굴 전체 보기 (0)">
+        <svg viewBox="0 0 24 24"><path d="M3 9V4h5m8 0h5v5M3 15v5h5m8 0h5v-5"/></svg>
+        전체</button>
+    </div>
+    <div id="towel-panel" class="hidden">
+      <p id="towel-text">스팀으로 데우는 중…</p>
+      <div class="bar"><i id="towel-bar"></i></div>
       <button id="btn-towel-off" class="btn primary" disabled>타월 치우기</button>
     </div>
 
     <div class="tool-dock">
-    <div id="care-panel" class="pill hidden">
-      <span id="care-progress"></span>
-      <span id="cold-panel" class="hidden"><span id="cold-label">냉기</span>
-        <progress id="cold-charge" max="100" value="100" aria-label="솜의 냉기"></progress>
-      </span>
-    </div>
-    <div id="vacuum-panel" class="hidden">
-      <div class="vacuum-options">
-        <div><span>노즐</span><div class="seg" id="seg-nozzle" aria-label="노즐 크기"></div></div>
-        <div><span>흡입</span><div class="seg" id="seg-power" aria-label="흡입 세기"></div></div>
+      <div id="vacuum-panel" class="hidden">
+        <div>노즐<div class="seg" id="seg-nozzle" aria-label="노즐 크기"></div></div>
+        <div>세기<div class="seg" id="seg-power" aria-label="흡입 세기"></div></div>
       </div>
-      <button id="btn-bin" class="btn ghost">모은 피지 보기 <b id="bin-count">0개</b></button>
-    </div>
+      <div class="tool-label">
+        <span id="tool-name" aria-live="polite">손가락</span>
+        <span class="done">뺀 것 <b id="hud-done">0</b></span>
+        <span id="hud-record" class="hidden" role="status"></span>
+        <button id="btn-bin" class="hidden">모은 피지 보기 <b id="bin-count">0개</b></button>
+        <div id="care-panel" class="hidden">
+          <span id="care-progress"></span>
+          <span id="cold-panel" class="hidden"><span id="cold-label">냉기</span>
+            <progress id="cold-charge" max="100" value="100" aria-label="솜의 냉기"></progress>
+          </span>
+        </div>
+      </div>
     <nav class="toolbar" id="toolbar" aria-label="시술 도구">
       <button class="tool active" data-tool="finger" title="손가락 (1)">
         <svg viewBox="0 0 24 24"><path d="M8 21v-6.5L5.6 12a1.6 1.6 0 0 1 2.3-2.3L9 10.8V4.5a1.5 1.5 0 0 1 3 0V10m0-1.5a1.5 1.5 0 0 1 3 0V11m0-1a1.5 1.5 0 0 1 3 0v1.5m0-.5a1.5 1.5 0 0 1 3 0V16a5 5 0 0 1-5 5h-3"/></svg>
@@ -178,7 +205,7 @@
     <div id="strip-count" class="pill" role="status"></div>
     <div class="pill strip-controls">
       <span>끌어서 돌리기 · 두 손가락이나 휠로 확대</span>
-      <button id="btn-bin-empty" class="btn ghost hidden">비우기</button>
+      <button id="btn-bin-empty" class="btn hidden">비우기</button>
       <button id="btn-strip-close" class="btn primary">닫기</button>
     </div>
   </section>
@@ -187,7 +214,7 @@
   <div id="share-modal" class="screen hidden">
     <div class="share-card">
       <img id="share-img" alt="결과 이미지">
-      <p>이미지를 우클릭(모바일은 길게 누르기)해서 저장하세요</p>
+      <p>이미지를 길게 누르거나 우클릭해서 저장하세요</p>
       <button id="btn-share-close" class="btn">닫기</button>
     </div>
   </div>
@@ -196,23 +223,29 @@
   <section id="scr-result" class="screen hidden">
     <div class="result-card">
       <div class="result-scroll">
-      <div class="badge" id="res-customer">손님</div>
-      <h2>시술 완료!</h2>
-      <div id="reward"></div>
-      <div id="new-customer" class="hidden"></div>
-      <div class="ba">
-        <figure><img id="img-before" alt="시술 전"><figcaption>시술 전</figcaption></figure>
-        <figure><img id="img-after" alt="시술 후"><figcaption>시술 후</figcaption></figure>
-        <figure><img id="img-uv" alt="확인등으로 본 남은 피지"><figcaption>확인등</figcaption></figure>
+        <div id="res-customer"></div>
+        <div class="score-line">
+          <h2 id="rank"></h2>
+          <div id="reward"></div>
+        </div>
+        <p id="res-msg"></p>
+        <div id="new-customer" class="hidden"></div>
+        <div class="ba" id="photos" aria-label="시술 사진" tabindex="0">
+          <figure><img id="img-before" alt="시술 전"><figcaption>시술 전</figcaption></figure>
+          <figure><img id="img-after" alt="시술 후"><figcaption>시술 후</figcaption></figure>
+          <figure><img id="img-uv" alt="확인등으로 본 남은 피지"><figcaption>확인등</figcaption></figure>
+        </div>
+        <div id="photo-dots" class="dots">
+          <button aria-label="시술 전 사진"></button><button aria-label="시술 후 사진"></button><button aria-label="확인등 사진"></button>
+        </div>
+        <div class="stats" id="stats"></div>
+        <p id="bleeding-note" class="hidden"></p>
+        <div class="care-summary"><b>마무리</b><div id="res-care"></div></div>
+        <p id="care-msg"></p>
       </div>
-      <div class="stats" id="stats"></div>
-      <p id="bleeding-note" class="hidden"></p>
-      <div class="care-summary"><b>마무리</b><div id="res-care"></div></div>
-      <p class="rank" id="rank"></p>
-      </div>
-      <div class="btns">
+      <div class="actions">
         <button id="btn-save" class="btn">이미지 저장</button>
-        <button id="btn-again" class="btn primary">다른 손님 받기</button>
+        <button id="btn-again" class="btn primary">다음 손님</button>
       </div>
     </div>
   </section>

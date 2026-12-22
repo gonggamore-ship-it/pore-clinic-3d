@@ -2,6 +2,8 @@
 import * as THREE from 'three';
 import * as SM from './materials/smartMaterials.js';
 import { FrameBudget, initialLevel, LEVELS, QUALITY, sceneDetail, Room } from './quality.js';
+import { PerfDisplay, RenderPolicy } from './renderPolicy.js';
+import { SkinTiles } from './skinTiles.js';
 import { SkinSurface } from './surface.js';
 import { LAYOUT, faceParams, buildFace, buildHeadWrap, buildGown, buildPillow } from './face.js';
 import { buildBack, buildBackWrap, buildWaistTowel } from './back.js';
@@ -32,14 +34,27 @@ const UNIT_MM = 9; // 1 유닛 ≈ 9mm (얼굴 전체 기준)
 const canvas = $('c');
 const deviceLevel = () => initialLevel(navigator, window.innerWidth, window.innerHeight, window.matchMedia('(pointer: coarse)').matches);
 const budget = new FrameBudget();
-let level = deviceLevel();
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, powerPreference: 'high-performance' });
+const policy = new RenderPolicy();
+const qualityKey = 'kkuk-pore-clinic:quality:v1';
+function savedQuality() {
+  try {
+    const n = Number(localStorage.getItem(qualityKey));
+    if (Number.isInteger(n) && QUALITY[n]) return n;
+  } catch { /* 저장소 없이 자동으로 시작 */ }
+  return 0;
+}
+const preferred = savedQuality();
+let level = preferred ? preferred - 1 : deviceLevel();
+let skinTiles = null, reduced = false;
+const query = new URLSearchParams(location.search);
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: level > 0, alpha: true, powerPreference: 'high-performance' });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, LEVELS[level].ratio));
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.0;
-renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.VSMShadowMap; // 부드러운 반그림자 (천장 소프트박스 느낌)
+renderer.shadowMap.enabled = false;
+renderer.shadowMap.autoUpdate = false;
+const perf = query.has('perf') ? new PerfDisplay(renderer, $('perf'), query.has('gpu')) : null;
 renderer.setClearColor(0x000000, 0);
 
 const scene = new THREE.Scene();
@@ -66,8 +81,10 @@ scene.add(key, key.target);
 // 그림자 범위를 보이는 영역에 맞춰서 (멀리서는 얼굴 전체, 가까이서는 선명하게)
 const PENUMBRA = 0.22; // 반그림자 폭(유닛). 큰 소프트박스라 그림자 가장자리가 수 mm 번짐
 function fitShadow(cx, cy, cz, half) {
+  // 그림자를 쓰지 않아도 키 라이트 방향은 일정해야 한다.
+  if (!level) return;
   half = Math.max(5, Math.min(17, half));
-  key.shadow.radius = Math.max(3, Math.min(22, PENUMBRA * key.shadow.mapSize.x / (2 * half)));
+  key.shadow.radius = level === 1 ? 1.35 : Math.max(3, Math.min(22, PENUMBRA * key.shadow.mapSize.x / (2 * half)));
   key.target.position.set(cx, cy, cz);
   key.position.set(cx, cy, cz).addScaledVector(KEY_DIR, 30);
   if (Math.abs(sc.right - half) > 0.05 * half) {
@@ -125,7 +142,7 @@ const G = {
   phase: 'loading', siteIdx: 0, otherZones: null,
   zones: defaultZones(CUSTOMERS[0]), poreIdx: 1, bloodIdx: 1, progress: loadProgress(),
   custIdx: 0, densityIdx: 1, amountIdx: 1, whiteIdx: 1, realIdx: 1,
-  specialIdx: 1, aimIdx: 1, qualityIdx: 0, nozzle: 1, power: 1,
+  specialIdx: 1, aimIdx: 1, qualityIdx: preferred, nozzle: 1, power: 1,
   tips: new Set(), inspection: null,
   lesions: [], worms: [], micro: null, orbit: false,
   heat: 0, steam: 0,
@@ -143,16 +160,23 @@ const G = {
 };
 
 function applyQuality(next) {
+  policy.invalidate();
+  budget.reset();
   level = next;
   G.level = level;
   const q = LEVELS[level];
-  sceneDetail(q, { renderer, key, surface, facialHair, headWrap, gown, pillow, towel, microRenderer });
+  const grids = sceneDetail(q, { renderer, key, surface, skinMesh, facialHair, headWrap, gown, pillow, towel, microRenderer });
+  if (level === 0 && reduced) renderer.setPixelRatio(0.6);
+  key.position.copy(KEY_DIR).multiplyScalar(30);
+  key.target.position.set(0, 0, 0);
+  skin.setLite(level === 0);
+  skinTiles = level === 2 ? null : new SkinTiles(surface, grids);
   if (G.strip?.spikes) {
     G.strip.limit = Math.min(G.strip.limit, q.micro);
     G.strip.changed = true;
   }
   $('quality-note').textContent = G.qualityIdx ? '' : '현재 ' + QUALITY[level + 1].label;
-  void room.set(q.room).catch(e => console.warn('진료실 파노라마를 불러오지 못해 기존 조명을 유지합니다.', e));
+  void room.set(q.room).then(() => { policy.dirty = true; }).catch(e => console.warn('진료실 파노라마를 불러오지 못해 기존 조명을 유지합니다.', e));
 }
 
 // ---------------------------------------------------------------- 카메라
@@ -162,7 +186,7 @@ const backMode = () => G.siteIdx === 1;
 const BACK_BOX = { cx: 0, cy: -0.96, w: 13.3, h: 26.7 };
 const FACE_BOX = { cx: 0, cy: -0.6, w: 17.0, h: 25.0 };
 const overview = () => face?.isBack ? BACK_BOX : FACE_BOX;
-let safeTop = 0;
+let safeTop = 0, cameraMoving = false;
 const CAM = { x: 0, y: -0.6, dist: 40, tx: 0, ty: -0.6, tdist: 40, focus: 5,
   yaw: 0, pitch: 0, tyaw: 0, tpitch: 0, view: 'full' };
 const CAM_MIN = 2.6;
@@ -187,6 +211,9 @@ function updateCamera(dt, snap = false) {
   CAM.focus += (fz - CAM.focus) * (snap ? 1 : 1 - Math.exp(-dt * 5));
   CAM.yaw += (CAM.tyaw - CAM.yaw) * k;
   CAM.pitch += (CAM.tpitch - CAM.pitch) * k;
+  cameraMoving = Math.max(Math.abs(CAM.tx - CAM.x), Math.abs(CAM.ty - CAM.y),
+    Math.abs(CAM.tdist - CAM.dist), Math.abs(CAM.tyaw - CAM.yaw), Math.abs(CAM.tpitch - CAM.pitch),
+    Math.abs(fz - CAM.focus)) > 0.0005;
   placeCamera();
 }
 
@@ -203,7 +230,7 @@ function placeCamera() {
   ringLight.target.position.set(CAM.x, CAM.y, CAM.focus);
   // 공전 시에도 보이는 네 모서리까지 포함하는 대각선 범위.
   const half = CAM.dist * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * Math.hypot(1, camera.aspect);
-  if (face?.isBack && CAM.view === 'setup') fitShadow(0, BACK_BOX.cy, CAM.focus, 16);
+  if (CAM.view === 'setup') fitShadow(0, overview().cy, CAM.focus, 16);
   else fitShadow(CAM.x, CAM.y, CAM.focus, half + 0.6);
 }
 
@@ -289,29 +316,27 @@ function setupCamera() {
   CAM.view = 'setup';
   CAM.tyaw = CAM.tpitch = 0;
   const sheet = $('scr-setup').querySelector('.sheet-inner');
-  if (window.matchMedia('(max-height: 620px) and (orientation: landscape)').matches) {
-    CAM.tdist = fullDist({ w: 14 / 0.44, h: 22 });
-    CAM.tx = CAM.tdist * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * camera.aspect * 0.54;
-    CAM.ty = -1.25;
-    return;
-  }
-  const inset = face?.isBack ? safeTop / window.innerHeight : 0;
-  const frac = clamp(sheet.getBoundingClientRect().top / window.innerHeight - inset, 0.15, 0.9);
-  const vis = (face?.isBack ? 21.8 : 19.5) / frac;
-  const t = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * 2;
-  CAM.tdist = Math.max(vis / t, FACE_BOX.w / (t * camera.aspect));
-  const visH = CAM.tdist * t;
-  CAM.tx = FACE_BOX.cx;
-  CAM.ty = overview().cy - (0.5 - frac / 2 - inset) * visH;
+  const w = window.innerWidth, h = window.innerHeight;
+  const side = sheet.offsetLeft > 1;
+  const left = 0, right = side ? sheet.offsetLeft : w;
+  const top = side ? safeTop : $('scr-setup').querySelector('.setup-head').getBoundingClientRect().bottom;
+  const bottom = side ? h : sheet.offsetTop;
+  const t = 2 * Math.tan(camera.fov * Math.PI / 360);
+  const visH = Math.max((face.isBack ? 24.2 : 21.6) * h / Math.max(1, bottom - top),
+    17.4 * h / Math.max(1, right - left));
+  CAM.tdist = visH / t;
+  CAM.tx = overview().cx + (w - left - right) * 0.5 * visH / h;
+  CAM.ty = overview().cy - (h - top - bottom) * 0.5 * visH / h;
 }
 function zoomTo(x, y, d) { CAM.view = 'custom'; CAM.tx = x; CAM.ty = y; CAM.tdist = d; clampCam(); }
 
 function resize() {
+  policy.invalidate();
   const w = window.innerWidth, h = window.innerHeight;
   const style = window.getComputedStyle?.(document.documentElement);
   safeTop = parseFloat(style?.getPropertyValue('--safe-t')) || 0;
   const safeBottom = parseFloat(style?.getPropertyValue('--safe-b')) || 0;
-  // 두 줄의 상단 버튼과 마무리 도구가 목덜미·허리 위를 가리지 않도록 짧은 폰만 더 물러난다.
+  // 상단 안내와 마무리 도구 사이에 목덜미부터 허리 위까지 담는다.
   const roomY = Math.max(0.55, 1 - (214 + safeTop + safeBottom) / h);
   BACK_BOX.h = w < h ? Math.max(26.7, 18.7 / roomY) : 26.7;
   renderer.setSize(w, h, false);
@@ -320,15 +345,17 @@ function resize() {
   camera.fov = w < h ? clamp(2 * Math.atan(0.211 / camera.aspect) * 180 / Math.PI, 42, 60) : 32;
   camera.updateProjectionMatrix();
   CAM_MAX = fullDist();
-  if (G.phase === 'setup') setupCamera();
+  if (G.phase === 'setup') { setupCamera(); updateCamera(0, true); }
+  if (G.phase === 'title') CAM.tdist = CAM_MAX * (camera.aspect < 1 ? .84 : .96);
   if (G.phase === 'play') revealTool();
   if (G.finishing) locateLamp();
+  if (G.uv) fitLightRow();
   if ((CAM.view === 'nose' || CAM.view === 'region') && face) {
     const { tyaw, tpitch } = CAM;
     if (CAM.view === 'region') focusCamera(); else noseCamera();
     Object.assign(CAM, { tyaw, tpitch });
   } else if (CAM.view === 'full') CAM.tdist = CAM_MAX;
-  else if (CAM.view !== 'setup') clampCam();
+  else if (CAM.view !== 'setup' && CAM.view !== 'title') clampCam();
 }
 window.addEventListener('resize', resize);
 resize();
@@ -383,7 +410,7 @@ async function buildCustomer(force = false) {
     faceMaps = face.drawMaps(q.texture, q.zone);
     skin = SM.createSkinSmartMaterial(renderer, {
       preset: cust.preset, seed: cust.seed * 101 + 7, textureSize: q.texture, maskSize: q.texture,
-      detailSize: level === 0 ? 512 : 1024,
+      lite: level === 0, detailSize: level === 0 ? 512 : 1024,
       worldSize: SKIN_SIZE, unitMM: UNIT_MM, realism: REALISM[G.realIdx].value,
       featureMap: faceMaps.featureMap, zoneMap: faceMaps.zoneMap, shapeMap: faceMaps.shapeMap ?? null,
       back, face: back ? {} : {
@@ -433,6 +460,7 @@ function clearLesions() {
 }
 
 function populate() {
+  policy.invalidate();
   const cust = CUSTOMERS[G.custIdx];
   const amount = AMOUNT[G.amountIdx];
   if (G.micro) clearLesions();
@@ -457,8 +485,8 @@ function populate() {
   G.effects = new PoreEffects(surface, skin, G.micro, list, G, REALISM[G.realIdx].value);
   G.focus = focusRegion(list, G.micro.items, face.isBack);
   const name = zoneNames(face)[G.focus.key];
-  $('btn-nose').textContent = face.isBack ? '확대' : name + (G.focus.key === 'glabella' || G.focus.key === 'chin' ? '으로' : '로');
-  $('btn-nose').title = face.isBack ? name + ' 확대 (N)' : $('btn-nose').textContent + ' 돌아가기 (N)';
+  $('focus-label').textContent = face.isBack ? '확대' : name + (G.focus.key === 'glabella' || G.focus.key === 'chin' ? '으로' : '로');
+  $('btn-nose').title = face.isBack ? name + ' 확대 (N)' : $('focus-label').textContent + ' 돌아가기 (N)';
   $('btn-full').title = siteNames[G.siteIdx] + ' 전체 보기 (0)';
   $('tool-strip').title = face.isBack ? '등에 붙이는 모공 팩 (6)' : '모공 팩 (6)';
   // stamp는 CPU에서 사각형만 누적한다. 전체 업로드는 다음 skin.update() 한 번.
@@ -525,6 +553,7 @@ function paintLesion(l) {
 // ---------------------------------------------------------------- UI
 function toast(text, cls = '', ms = 1800) {
   const t = $('toast');
+  clearTimeout(toast.next);
   t.textContent = text;
   t.className = 'toast show ' + cls;
   clearTimeout(toast.h);
@@ -539,8 +568,12 @@ function updateHUD() {
   if ($('hud-done').textContent !== done) $('hud-done').textContent = done;
   const bin = tools.vacuum.count + '개';
   if ($('bin-count').textContent !== bin) $('bin-count').textContent = bin;
-  const width = Math.round(G.heat * 100) + '%';
-  if ($('heat-bar').style.width !== width) $('heat-bar').style.width = width;
+  const heat = Math.round(G.heat * 100);
+  if (G.hudHeat !== heat) {
+    G.hudHeat = heat;
+    $('heat-bar').style.transform = $('towel-bar').style.transform = 'scaleX(' + heat / 100 + ')';
+    $('heat-bar').parentElement.title = '피부 온도 ' + heat + '%';
+  }
   if (G.finishing) {
     const c = G.care;
     const progress = `토너 ${percent(c.coverage)} · 진정 ${percent(c.calm)}`;
@@ -585,9 +618,15 @@ function countDone() {
 }
 
 function setPhase(p) {
+  policy.invalidate();
+  budget.reset();
+  perf?.reset();
   G.phase = p;
+  $('hud').classList.toggle('steaming', p === 'towel');
+  $('hud').classList.toggle('finishing', G.finishing);
+  $('btn-bin').classList.toggle('hidden', p !== 'play' || G.tool !== 'vacuum');
   hideAim();
-  if (p !== 'play') $('toast').classList.remove('show');
+  if (p !== 'play') { clearTimeout(toast.next); $('toast').classList.remove('show'); }
   $('strip-view').classList.toggle('hidden', p !== 'inspect');
   $('hud-strip').classList.toggle('hidden', p !== 'play' || !G.strip);
   $('scr-title').classList.toggle('hidden', p !== 'title');
@@ -607,8 +646,8 @@ function setPhase(p) {
   $('vacuum-panel').classList.toggle('hidden', p !== 'play' || G.tool !== 'vacuum');
   if (p === 'play') revealTool();
   if (p === 'setup') {
-    $('setup-scroll').scrollTop = 0;
-    showCustomer();
+    $('advanced').open = false;
+    showStep(0);
   } else $('setup-toast').classList.remove('show');
   tools.setVisible(p === 'play');
 }
@@ -616,6 +655,11 @@ function setPhase(p) {
 function choice(id, options, key, change) {
   const el = $(id);
   el.innerHTML = '';
+  const label = el.closest('.row')?.firstElementChild.firstChild.textContent.trim();
+  if (label) {
+    el.setAttribute('role', 'group');
+    el.setAttribute('aria-label', label);
+  }
   options.forEach((o, i) => {
     const b = document.createElement('button');
     b.textContent = o.label ?? o;
@@ -642,12 +686,76 @@ function setupToast(message) {
   setupToast.timer = setTimeout(() => t.classList.remove('show'), 1900);
 }
 
-function showCustomer() {
-  const list = $('customer-list'), card = list.children[G.custIdx];
-  if (card && (card.offsetLeft < list.scrollLeft || card.offsetLeft + card.offsetWidth > list.scrollLeft + list.clientWidth)) {
-    list.scrollLeft = card.offsetLeft - (list.clientWidth - card.offsetWidth) / 2;
-  }
+const steps = ['손님', '부위', '피부 상태'];
+let step = 0;
+function showTitle() {
+  setPhase('title');
+  resetCamera(false);
+  CAM.view = 'title';
+  CAM.tdist = fullDist() * (camera.aspect < 1 ? .84 : .96);
+  CAM.ty = -1.35;
+  CAM.tpitch = 6;
+  updateCamera(0, true);
 }
+
+function showCustomer() {
+  if (step || G.phase !== 'setup') return;
+  const card = $('customer-list').children[G.custIdx];
+  card?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+
+function stepDetail() {
+  const c = CUSTOMERS[G.custIdx];
+  $('step-detail').textContent = step ? c.name + ' · ' + siteNames[G.siteIdx] :
+    c.role + ' · ' + (backMode() ? '등드름' : c.zoneLabel);
+  $('customer-line').textContent = backMode() ? c.back.line : c.line;
+}
+
+function showStep(n) {
+  step = n;
+  $('step-name').textContent = steps[n];
+  $('step-dots').setAttribute('aria-label', (n + 1) + '단계 / 3단계');
+  Array.from($('step-dots').children).forEach((dot, i) => dot.classList.toggle('active', i === n));
+  document.querySelectorAll('.setup-step').forEach((panel, i) => panel.classList.toggle('hidden', i !== n));
+  $('btn-prev').setAttribute('aria-label', n ? '이전 단계' : '시작 화면으로');
+  $('btn-next').classList.toggle('hidden', n === 2);
+  $('btn-towel').classList.toggle('hidden', n !== 2);
+  $('customer-line').classList.toggle('hidden', n === 2);
+  $('setup-toast').classList.remove('show');
+  stepDetail();
+  $('setup-scroll').scrollTop = 0;
+  showCustomer();
+}
+
+$('btn-next').onclick = () => showStep(Math.min(2, step + 1));
+$('btn-prev').onclick = async () => {
+  if (step) return showStep(step - 1);
+  if (backMode()) {
+    G.siteIdx = 0;
+    const backZones = G.zones;
+    G.zones = G.otherZones || defaultZones(CUSTOMERS[G.custIdx]);
+    G.otherZones = backZones;
+    await buildCustomer();
+  }
+  showTitle();
+};
+$('advanced').ontoggle = () => {
+  if ($('advanced').open) $('advanced').scrollIntoView({ block: 'nearest' });
+};
+// 세로 스크롤과 양 조절은 기본 동작을 유지한다.
+let swipe;
+$('setup-scroll').addEventListener('touchstart', e => {
+  swipe = e.touches.length === 1 && !e.target.closest('input') ? e.touches[0] : null;
+}, { passive: true });
+$('setup-scroll').addEventListener('touchend', e => {
+  if (!swipe || e.touches.length) return;
+  const dx = e.changedTouches[0].clientX - swipe.clientX, dy = e.changedTouches[0].clientY - swipe.clientY;
+  swipe = null;
+  if (Math.abs(dx) > Math.max(65, 2 * Math.abs(dy))) {
+    const next = step - Math.sign(dx);
+    if (steps[next]) showStep(next);
+  }
+}, { passive: true });
 
 function zoneChoices() {
   const list = $('zone-list');
@@ -671,14 +779,15 @@ function zoneChoices() {
 }
 
 const pointsText = n => n.toLocaleString('ko-KR');
-const swatch = c => `<div class="face" style="background:radial-gradient(circle at 35% 30%, #fff3, transparent 50%), ${c.swatch}"></div>`;
+const swatch = c => `<span class="face" style="background:${c.swatch}" aria-hidden="true">
+  <svg viewBox="0 0 36 36"><path d="M9 16q2.5 3 5 0m8 0q2.5 3 5 0M15 23q3 2 6 0"/></svg></span>`;
 
 function buildSetupUI() {
   const list = $('customer-list'), p = G.progress;
   $('point-balance').textContent = pointsText(p.points) + ' 포인트';
   $('save-note').textContent = p.debug ? '모든 손님을 열었어요. 이번 기록은 저장하지 않아요.' : '기록은 이 창에서만 유지돼요.';
   $('save-note').classList.toggle('hidden', !p.debug && !p.temporary);
-  const scroll = list.scrollLeft;
+  const scroll = $('setup-scroll').scrollTop;
   list.innerHTML = '';
   CUSTOMERS.forEach((c, i) => {
     const b = document.createElement('button');
@@ -689,9 +798,10 @@ function buildSetupUI() {
       b.setAttribute('aria-label', `잠긴 손님, ${pointsText(c.unlock)}포인트에 만나요`);
       b.innerHTML = `<div class="face silhouette" aria-hidden="true"><svg viewBox="0 0 20 22">
         <path d="M5 10V7a5 5 0 0 1 10 0v3"/><rect x="2" y="9" width="16" height="12" rx="3"/><path d="M10 13v4"/>
-        </svg></div><b>${pointsText(c.unlock)}점</b><small>새 손님<br>잠겨 있어요</small>`;
+        </svg></div><b>${pointsText(c.unlock)}점</b>`;
     } else {
-      b.innerHTML = swatch(c) + `<b>${c.name}</b><small>${c.role}<br>고민: ${backMode() ? '등드름' : c.zoneLabel}</small>`;
+      b.innerHTML = swatch(c) + '<b>' + c.name + '</b>';
+      b.title = c.role + ' · ' + (backMode() ? '등드름' : c.zoneLabel);
     }
     b.onclick = async () => {
       if (locked) { setupToast(pointsText(c.unlock - p.points) + '점 더 모으면 만나요'); return; }
@@ -705,7 +815,7 @@ function buildSetupUI() {
     };
     list.appendChild(b);
   });
-  list.scrollLeft = scroll;
+  $('setup-scroll').scrollTop = scroll;
   showCustomer();
   choice('seg-site', siteNames, 'siteIdx', async () => {
     const previous = G.zones;
@@ -719,8 +829,7 @@ function buildSetupUI() {
   zoneChoices();
   choice('seg-pore', ['작게', '보통', '크게'], 'poreIdx');
   choice('seg-blood', ['없음', '조금', '많이'], 'bloodIdx');
-  const customer = CUSTOMERS[G.custIdx];
-  $('customer-line').textContent = backMode() ? customer.back.line : customer.line;
+  stepDetail();
   updateDensity();
   choice('seg-amount', AMOUNT, 'amountIdx', populate);
   choice('seg-white', WHITE, 'whiteIdx', populate);
@@ -728,10 +837,14 @@ function buildSetupUI() {
   choice('seg-real', REALISM, 'realIdx', populate);
   choice('seg-aim', AIM, 'aimIdx');
   choice('seg-quality', QUALITY, 'qualityIdx', async () => {
-    budget.reset(true);
-    level = G.qualityIdx ? G.qualityIdx - 1 : Math.min(level, deviceLevel());
+    budget.reset();
+    reduced = false;
+    try { localStorage.setItem(qualityKey, String(G.qualityIdx)); }
+    catch { setupToast('화질은 이 창에서만 유지돼요'); }
+    level = G.qualityIdx ? G.qualityIdx - 1 : deviceLevel();
     $('quality-note').textContent = G.qualityIdx ? '' : '현재 ' + QUALITY[level + 1].label;
-    await buildCustomer();
+    if (level === G.level && builtLevel === level) applyQuality(level);
+    else await buildCustomer();
     setupCamera();
   });
 }
@@ -758,6 +871,7 @@ $('btn-start').onclick = () => {
   buildSetupUI();
   setPhase('setup');
   setupCamera();
+  updateCamera(0, true);
 };
 
 $('btn-towel').onclick = () => {
@@ -777,7 +891,7 @@ function startTowel() {
   towel.drop();
   sfx.towel();
   $('btn-towel-off').disabled = true;
-  $('towel-text').textContent = '따끈한 스팀으로 모공을 여는 중…';
+  $('towel-text').textContent = '스팀으로 데우는 중…';
 }
 
 $('btn-towel-off').onclick = () => {
@@ -787,20 +901,23 @@ $('btn-towel-off').onclick = () => {
   towel.steamRate = 8;
   setPhase('play');
   if (G.strip) G.strip.group.visible = true;
-  if (face.isBack) {
-    focusCamera();
-    if (!G.tips.has('back')) {
-      G.tips.add('back');
-      toast(`붉은 구진은 ${PAPULE_HEAT * 100}%까지 데우거나 바늘로 톡!\n크게 부은 낭종은 손을 떼고 여러 번 꾹 눌러 주세요`, 'hints', 5300);
+  if (face.isBack) focusCamera();
+  const intro = face.isBack ? 'back' : 'face';
+  if (!G.tips.has(intro)) {
+    G.tips.add(intro);
+    const hints = face.isBack ?
+      ['붉은 구진은 ' + PAPULE_HEAT * 100 + '%까지 데우거나 바늘로 열어요', '크게 부은 낭종은 손을 뗐다 다시 눌러요'] :
+      ['피부를 꾹 누르면 피지가 함께 나와요', '두 손가락으로 옮기거나 확대해요', '돌려 보기로 옆면도 볼 수 있어요'];
+    function next() {
+      toast(hints.shift(), '', 1900);
+      if (hints.length) toast.next = setTimeout(next, 2050);
     }
-  } else if (!G.hinted) {
-    G.hinted = true;
-    const pack = G.zones.has('nose') ? '\n모공 팩은 코에 붙여 말린 뒤 천천히 떼어 보세요' : '';
-    toast('확대한 곳을 꾹 눌러 보세요 👆 「돌려 보기」로 옆면까지 볼 수 있어요\n주걱으로 천천히 밀고, 쌓인 피지는 물티슈로 슥!' + pack, 'hints', 6200);
+    next();
   }
 };
 
 document.querySelectorAll('.tool').forEach(b => {
+  b.setAttribute('aria-label', b.querySelector('span').textContent);
   b.addEventListener('click', () => {
     sfx.unlock();
     if (b.dataset.action === 'towel') { startTowel(); return; }
@@ -809,18 +926,28 @@ document.querySelectorAll('.tool').forEach(b => {
   });
 });
 
+for (const bar of document.querySelectorAll('.toolbar')) {
+  bar.addEventListener('wheel', e => {
+    if (bar.scrollWidth <= bar.clientWidth || Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
+    e.preventDefault();
+    bar.scrollBy({ left: Math.sign(e.deltaY) * 63 });
+  }, { passive: false });
+}
+
 function revealTool() {
-  if (G.finishing) return;
-  const bar = $('toolbar');
+  const bar = $(G.finishing ? 'care-toolbar' : 'toolbar');
   const selected = bar.querySelector('.active');
+  if (selected) $('tool-name').textContent = selected.querySelector('span').textContent;
   if (selected && bar.scrollWidth > bar.clientWidth) {
     bar.scrollLeft = selected.offsetLeft - (bar.clientWidth - selected.offsetWidth) / 2;
   }
 }
 
 function selectTool(name, hint = true) {
+  policy.invalidate();
   setOrbit(false);
   G.pat = null;
+  clearTimeout(toast.next);
   if (G.finishing && name === 'uv') {
     if (G.tool === 'uv') { name = G.lastCare; hint = false; }
     else G.lastCare = G.tool;
@@ -833,6 +960,7 @@ function selectTool(name, hint = true) {
   });
   $('vacuum-panel').classList.toggle('hidden', name !== 'vacuum' || G.phase !== 'play');
   $('cold-panel').classList.toggle('hidden', name !== 'cold');
+  $('btn-bin').classList.toggle('hidden', name !== 'vacuum' || G.phase !== 'play');
   if (name === 'uv') locateLamp();
   revealTool();
   const tips = {
@@ -843,18 +971,18 @@ function selectTool(name, hint = true) {
     tweezers: '나온 머리나 털을 집고 천천히 당겨 보세요. 확 당기면 끊겨요',
     strip: G.strip ? '팩을 잡고 바깥쪽으로 천천히 당겨 보세요' : face.isBack ?
       '견갑골이나 등 가운데를 톡! 넓은 팩으로 블랙헤드를 빼요' : '코를 톡 눌러 모공 팩을 붙여 보세요',
-    needle: face.isBack ? '붉은 구진이나 노란 고름을 바늘로 톡 열어 주세요' : '바늘: 화이트헤드·화농을 톡 열기',
-    cotton: '소독솜: 문질러서 진정·소독',
-    wipe: '물티슈: 문질러서 짜낸 피지 닦기',
+    needle: face.isBack ? '붉은 구진이나 노란 고름을 바늘로 톡 열어 주세요' : '화이트헤드와 화농은 바늘로 톡 열어요',
+    cotton: '문질러서 진정시키고 소독해요',
+    wipe: '문질러서 짜낸 피지를 닦아요',
     toner: '뺀 자리에 토너를 톡톡 두드리거나 쓸어 보세요',
     cold: '붉어진 곳에 꾹 대고 천천히 옮겨 보세요',
     uv: G.touchMode && G.aimIdx ? '빛나는 자리에 조준점을 맞춰 톡! 바로 다시 짤 수 있어요' :
       '빛나는 자리를 톡 누르면 바로 다시 짤 수 있어요',
   };
-  const once = ['vacuum', 'tweezers', 'toner', 'cold', 'uv'].includes(name);
-  if (hint && (!once || !G.tips.has(name))) {
-    toast(tips[name], '', once ? 3200 : 1600);
-    G.tips.add(name);
+  const id = name + (name === 'strip' || name === 'needle' ? G.siteIdx : '');
+  if (hint && !G.tips.has(id)) {
+    toast(tips[name], '', tips[name].length > 25 ? 3000 : 1800);
+    G.tips.add(id);
   } else $('toast').classList.remove('show');
 }
 
@@ -926,7 +1054,7 @@ function beginCare() {
   updateHUD();
   if (!G.tips.has('care')) {
     G.tips.add('care');
-    toast('닦기 → 소독 → 토너 → 차가운 솜\n확인등으로 남은 것 확인', 'hints', 4400);
+    toast('닦기 → 소독 → 토너 → 차가운 솜', '', 2800);
   }
 }
 
@@ -1019,14 +1147,29 @@ function scanSkin(force = false) {
   const left = Object.entries(zones).filter(([, count]) => count > 0);
   const labels = left.length ? left.map(([name, count]) => name + ' ' + count) : ['남은 피지 없음'];
   if (loose) labels.push('닦을 조각 ' + loose);
-  $('hud-uv').textContent = labels.join(' · ');
+  G.scan.labels = labels;
+  fitLightRow();
+}
+
+function fitLightRow() {
+  if (!G.scan?.labels) return;
+  const row = $('hud-uv'), labels = G.scan.labels;
+  row.textContent = labels.join(' · ');
+  row.classList.remove('compact');
+  if (row.scrollWidth > row.clientWidth) {
+    row.classList.add('compact');
+    row.textContent = labels.join('·');
+    if (row.scrollWidth > row.clientWidth) {
+      row.textContent = labels.join('·').replace('닦을 조각', '조각').replace(/ (\d+)/g, '$1');
+    }
+  }
 }
 
 function updateLight(dt) {
   const on = G.phase === 'play' && (G.tool === 'uv' || performance.now() < G.peekUntil);
   if (!on && !G.uv) return;
-  if (on) scanSkin(!G.uv);
   $('hud-uv').classList.toggle('hidden', !on);
+  if (on) scanSkin(!G.uv);
   const next = clamp(G.uv + (on ? dt : -dt) / 0.3);
   if (next !== G.uv) setLight(next);
   else dimRoom(G.uv);
@@ -1337,6 +1480,8 @@ window.addEventListener('focus', () => sfx.resume());
 window.addEventListener('pointerdown', () => sfx.unlock(), { passive: true });
 document.addEventListener('visibilitychange', () => {
   budget.reset();
+  perf?.reset();
+  policy.invalidate();
   if (document.hidden) interruptInput();
   else sfx.resume();
 });
@@ -2121,13 +2266,17 @@ function capture() {
   CAM.tdist = CAM.dist = fullDist(box, 1); CAM.focus = face.isBack ? 3.8 : 5.2;
   CAM.yaw = CAM.pitch = 0;
   placeCamera();
+  skin.contact();
   if (skin) skin.update(0);
+  skinTiles?.update(camera, true);
+  renderer.shadowMap.needsUpdate = level > 0;
+  policy.invalidate();
   facialHair?.update(camera);
   renderer.render(scene, camera);
   const c = document.createElement('canvas');
   c.width = c.height = 720;
   const g = c.getContext('2d');
-  g.fillStyle = '#1b1311';
+  g.fillStyle = '#0d0d0e';
   g.fillRect(0, 0, 720, 720);
   g.drawImage(renderer.domElement, 0, 0, S, S, 0, 0, 720, 720);
   renderer.setPixelRatio(pr);
@@ -2173,15 +2322,16 @@ function cleanWorkspace() {
 function displayReward(sc, s, cust) {
   const p = G.progress;
   const { earned, grade, first, arrivals, total } = award(p, s, cust, sc);
-  const detail = [sc.total + '점'];
+  const detail = [];
   if (grade) detail.push(sc.grade + ' 등급 +' + grade);
   if (first) detail.push('첫 클리어 +20');
   if (p.debug || p.temporary) detail.push('이 창에서만 유지');
-  $('reward').innerHTML = `+${earned} 포인트 (총 ${pointsText(total)})<small>${detail.join(' · ')}</small>`;
+  $('reward').innerHTML = '+' + pointsText(earned) + ' 포인트<small>누적 ' + pointsText(total) +
+    ' 포인트</small>' + (detail.length ? '<small>' + detail.join(' · ') + '</small>' : '');
   const card = $('new-customer');
   card.classList.toggle('hidden', !arrivals.length);
   if (arrivals.length) {
-    card.innerHTML = swatch(arrivals[0]) + `<div><b>새 손님이 찾아왔어요!</b><small>${
+    card.innerHTML = `<div><b>새 손님이 찾아왔어요!</b><small>${
       arrivals.map(c => c.name + ' · ' + c.role).join('<br>')}</small></div>`;
   }
   const note = $('bleeding-note');
@@ -2216,11 +2366,26 @@ function finish() {
     [`${s.specialDone}/${s.specialTotal}`, '특이한 피지'],
     [`${s.vacuumPieces}개`, '흡입기로 모은 피지'],
   ].map(([b, t]) => `<div class="stat"><b>${b}</b><span>${t}</span></div>`).join('');
-  $('rank').innerHTML = `<span class="grade">${sc.grade}</span> ${sc.total}점 — ${sc.msg}<small>${sc.careMsg}</small>`;
-  $('rank').parentElement.scrollTop = 0;
+  $('rank').innerHTML = '<span class="grade">' + sc.grade + '</span> ' + sc.total + '점';
+  $('res-msg').textContent = sc.msg;
+  $('care-msg').textContent = sc.careMsg;
   setPhase('result');
+  document.querySelector('.result-scroll').scrollTop = 0;
+  photos.scrollLeft = 0;
+  markPhoto();
   sfx.ding();
 }
+
+const photos = $('photos');
+const photoDots = Array.from($('photo-dots').children);
+function markPhoto() {
+  const current = Math.round(photos.scrollLeft / Math.max(1, photos.clientWidth));
+  photoDots.forEach((dot, i) => dot.setAttribute('aria-current', String(current === i)));
+}
+photos.addEventListener('scroll', markPhoto, { passive: true });
+photoDots.forEach((dot, i) => {
+  dot.onclick = () => { photos.scrollLeft = i * photos.clientWidth; };
+});
 
 function loadImg(src) { return new Promise(r => { const i = new Image(); i.onload = () => r(i); i.src = src; }); }
 
@@ -2230,42 +2395,40 @@ async function saveShareImage() {
   const W = 1080, H = 1350;
   const c = document.createElement('canvas'); c.width = W; c.height = H;
   const g = c.getContext('2d');
-  const bg = g.createLinearGradient(0, 0, 0, H);
-  bg.addColorStop(0, '#2b1e1a'); bg.addColorStop(1, '#140e0c');
-  g.fillStyle = bg; g.fillRect(0, 0, W, H);
-  g.fillStyle = '#ffc4a8'; g.font = '800 64px "Malgun Gothic", sans-serif'; g.textAlign = 'center';
+  g.fillStyle = '#0d0d0e'; g.fillRect(0, 0, W, H);
+  g.fillStyle = '#fff'; g.font = '800 64px system-ui, sans-serif'; g.textAlign = 'center';
   g.fillText('꾹! 모공 클리닉 3D', W / 2, 110);
-  g.fillStyle = '#c9b8ad'; g.font = '500 32px "Malgun Gothic", sans-serif';
+  g.fillStyle = '#bdbdc1'; g.font = '500 32px system-ui, sans-serif';
   g.fillText((face.isBack ? '등 · ' : '') + `${cust.name} (${cust.role}) · 블랙헤드 양 ${DENSITY[G.densityIdx].label}`, W / 2, 165);
   const [ib, ia, iu] = await Promise.all([loadImg(G.before || after), loadImg(after), loadImg(uv)]);
   const S = 500, y0 = 210;
   const rr = (x, y, w, h, r) => { g.beginPath(); g.roundRect(x, y, w, h, r); };
   [[ib, 30, '시술 전'], [ia, 550, '시술 후']].forEach(([im, x, label]) => {
     g.save(); rr(x, y0, S, S, 28); g.clip(); g.drawImage(im, x, y0, S, S); g.restore();
-    g.fillStyle = 'rgba(0,0,0,.55)'; rr(x + 18, y0 + 18, 150, 46, 23); g.fill();
+    g.fillStyle = 'rgba(0,0,0,.82)'; rr(x + 18, y0 + 18, 150, 46, 23); g.fill();
     g.fillStyle = '#fff'; g.font = '800 24px sans-serif'; g.textAlign = 'center'; g.fillText(label, x + 93, y0 + 50);
   });
   const stats = [[`${s.done}/${s.total}`, '뺀 모공'], [`${s.longest.toFixed(1)}mm`, '가장 긴 피지'], [`${s.wiped}`, '닦은 피지'], [`${sc.total}점`, '점수']];
   stats.forEach(([b, t], i) => {
     const x = 30 + i * 258;
     g.fillStyle = 'rgba(255,255,255,.06)'; rr(x, 730, 242, 130, 24); g.fill();
-    g.fillStyle = '#ffc4a8'; g.font = '800 50px sans-serif'; g.textAlign = 'center'; g.fillText(b, x + 121, 795, 222);
-    g.fillStyle = '#c9b8ad'; g.font = '500 26px "Malgun Gothic", sans-serif'; g.fillText(t, x + 121, 836);
+    g.fillStyle = '#f2f2f2'; g.font = '800 50px sans-serif'; g.textAlign = 'center'; g.fillText(b, x + 121, 795, 222);
+    g.fillStyle = '#bdbdc1'; g.font = '500 26px system-ui, sans-serif'; g.fillText(t, x + 121, 836);
   });
-  g.fillStyle = 'rgba(255,138,122,.08)'; rr(30, 880, 1020, 222, 26); g.fill();
+  g.fillStyle = '#222'; rr(30, 880, 1020, 222, 26); g.fill();
   g.save(); rr(40, 890, 202, 202, 21); g.clip(); g.drawImage(iu, 40, 890, 202, 202); g.restore();
   g.fillStyle = 'rgba(0,0,0,.65)'; rr(51, 900, 95, 33, 16); g.fill();
   g.fillStyle = '#fff'; g.font = '700 21px sans-serif'; g.fillText('확인등', 98, 924);
-  g.fillStyle = '#ffc4a8'; g.font = '800 32px sans-serif'; g.fillText('마무리', 645, 936);
+  g.fillStyle = '#f2f2f2'; g.font = '800 32px sans-serif'; g.fillText('마무리', 645, 936);
   careStats(sc).forEach(([name, value], i) => {
     const x = 350 + i * 196;
-    g.fillStyle = '#fbf4ef'; g.font = '800 40px sans-serif'; g.fillText(value, x, 1010, 185);
-    g.fillStyle = '#c9b8ad'; g.font = '500 25px sans-serif'; g.fillText(name, x, 1055);
+    g.fillStyle = '#f2f2f2'; g.font = '800 40px sans-serif'; g.fillText(value, x, 1010, 185);
+    g.fillStyle = '#bdbdc1'; g.font = '500 25px sans-serif'; g.fillText(name, x, 1055);
   });
-  g.fillStyle = '#ffd27a'; g.font = '900 124px sans-serif'; g.fillText(sc.grade, 125, 1241);
-  g.fillStyle = '#fbf4ef'; g.font = '600 34px "Malgun Gothic", sans-serif'; g.fillText(sc.msg, 610, 1180, 825);
-  g.fillStyle = '#ffc4a8'; g.font = '600 30px "Malgun Gothic", sans-serif'; g.fillText(sc.careMsg, 610, 1235, 825);
-  g.fillStyle = 'rgba(255,255,255,.45)'; g.font = '500 24px sans-serif'; g.fillText(new Date().toLocaleDateString('ko-KR'), W / 2, 1302);
+  g.fillStyle = '#fff'; g.font = '900 124px sans-serif'; g.fillText(sc.grade, 125, 1241);
+  g.fillStyle = '#f2f2f2'; g.font = '600 34px system-ui, sans-serif'; g.fillText(sc.msg, 610, 1180, 825);
+  g.fillStyle = '#f2f2f2'; g.font = '600 30px system-ui, sans-serif'; g.fillText(sc.careMsg, 610, 1235, 825);
+  g.fillStyle = '#9a9a9e'; g.font = '500 24px sans-serif'; g.fillText(new Date().toLocaleDateString('ko-KR'), W / 2, 1302);
   const a = document.createElement('a');
   a.download = `모공클리닉_${s.site === 'back' ? '등_' : ''}${cust.name}_${sc.grade}.png`;
   a.href = c.toDataURL('image/png');
@@ -2279,10 +2442,48 @@ async function saveShareImage() {
 const clock = new THREE.Clock();
 let hoverTarget = null;
 
+// 대기 중에도 다음 rAF에서 바로 깨어난다. 단순 마우스 호버는 마지막 이동까지만 그린다.
+function wake() { policy.dirty = true; }
+for (const type of ['pointerdown', 'pointerup', 'pointermove', 'pointercancel', 'pointerleave', 'wheel']) {
+  canvas.addEventListener(type, wake, { passive: true });
+}
+for (const type of ['keydown', 'click', 'focus', 'blur', 'pageshow']) {
+  window.addEventListener(type, wake, { capture: true, passive: true });
+}
+let restingTime = 0;
 function frame() {
-  const elapsed = clock.getDelta(), dt = Math.min(G.dtCap, elapsed);
-  if (!G.qualityIdx && level > 0 && !document.hidden && (G.phase === 'play' || G.phase === 'title') &&
-      budget.sample(elapsed)) applyQuality(level - 1);
+  const elapsed = clock.getDelta(), tick = Math.min(G.dtCap, elapsed);
+  const now = performance.now();
+  requestAnimationFrame(frame);
+  if (document.hidden || G.phase === 'result') return;
+
+  const viewing = G.phase === 'inspect';
+  const moving = viewing ? G.inspection.time <= 0.87 : cameraMoving || !!G.camOverride ||
+    Math.max(Math.abs(CAM.x - CAM.tx), Math.abs(CAM.y - CAM.ty), Math.abs(CAM.dist - CAM.tdist),
+      Math.abs(CAM.yaw - CAM.tyaw), Math.abs(CAM.pitch - CAM.tpitch)) > 0.0005;
+  const toolMotion = G.press || G.pat || G.lastDyn || G.releaseDyn || pendingTouch || gesture ||
+    (G.pointer && ((G.tool === 'needle' && tools.poke > 0) ||
+      (G.tool === 'tweezers' && tools.tweezers.closed > .001)));
+  const stripMoving = !viewing && G.strip && (G.strip.changed || G.strip.wasDeformed ||
+    G.strip.state === 'drop' || G.strip.state === 'dry');
+  const casting = !!(moving || toolMotion || stripMoving ||
+    towel.state === 'dropping' || towel.state === 'lifting' ||
+    G.worms.some(w => w.removing || (!w.attached && w.settle < 1)));
+  const lamp = G.phase === 'play' && (G.tool === 'uv' || now < G.peekUntil);
+  const active = casting || (lamp ? G.uv < 1 : G.uv > 0) || towel.isOn || towel.steamRate > 0 ||
+    towel.puffs.some(p => p.life > 0) || tools.vacuum.flying.length > 0 ||
+    G.effects.drops.some(d => !d.full) || microRenderer.live.some(b => b.items.length);
+  const input = policy.dirty;
+  if (!policy.draw(now, active)) { restingTime += tick; return; }
+  // 자동 하향은 실제 연속 렌더 구간만 센다. 멈춰 둔 15Hz를 과부하로 해석하지 않는다.
+  if (!G.qualityIdx && (level > 0 || !reduced) && policy.continuous &&
+      (G.phase === 'play' || G.phase === 'towel') && budget.sample(elapsed)) {
+    if (level > 0) applyQuality(level - 1);
+    else { reduced = true; renderer.setPixelRatio(0.6); }
+  }
+  // 생략한 시간은 식힘·자국에만 전달한다. 새로 누른 손가락에는 소급 적용하지 않는다.
+  const dt = tick, slowDt = tick + restingTime;
+  restingTime = 0;
 
   // 열/스팀
   if (towel.isOn) {
@@ -2292,20 +2493,19 @@ function frame() {
       const ok = G.heat > 0.25;
       $('btn-towel-off').disabled = !ok;
       const warming = face.isBack && G.heat < PAPULE_HEAT && G.lesions.some(l => l.type === 'papule' && !l.opened);
-      $('towel-text').textContent = warming ? `붉은 구진은 ${PAPULE_HEAT * 100}%까지 데워 주세요… ${Math.floor(G.heat * 100)}%` :
-        G.heat >= 0.98 ? '모공이 활짝! 타월을 치워 주세요' :
-        G.heat > 0.6 ? `거의 다 됐어요… ${Math.round(G.heat * 100)}%` : `따끈한 스팀으로 모공을 여는 중… ${Math.round(G.heat * 100)}%`;
+      const message = warming ? '붉은 구진은 ' + PAPULE_HEAT * 100 + '%까지 데워 주세요' :
+        G.heat >= .98 ? '이제 타월을 치워 주세요' : '스팀으로 데우는 중';
+      const text = message + ' · ' + Math.floor(G.heat * 100) + '%';
+      if ($('towel-text').textContent !== text) $('towel-text').textContent = text;
     }
   } else {
-    G.heat = Math.max(0, G.heat - dt / COOL_SECONDS);
-    G.steam = Math.max(0, G.steam - dt / 25);
+    G.heat = Math.max(0, G.heat - slowDt / COOL_SECONDS);
+    G.steam = Math.max(0, G.steam - slowDt / 25);
     towel.steamRate = Math.max(0, towel.steamRate - dt * 2);
   }
   if (skin) skin.setGlobal({ heat: G.heat * 0.65, steam: G.steam * 0.85 });
-  if (G.phase !== 'result') {
-    G.care?.advance(dt);
-    G.effects?.advance(dt);
-  }
+  G.care.advance(slowDt);
+  G.effects.advance(slowDt);
   updatePress(dt);
   tools.vacuum.animate(dt);
   microRenderer.update(dt, G.strip ? Math.min(G.strip.limit || 0, G.strip.pieces.length) : 0);
@@ -2328,9 +2528,10 @@ function frame() {
   if (G.press && G.press.worm) G.press.worm.rebuild();
 
   towel.update(dt);
+  const deformed = !!surface.dirty;
   surface.commit();
   updateLight(dt);
-  if (skin) skin.update(dt);
+  skin.update(slowDt);
 
   // 도구
   if (G.phase === 'play') {
@@ -2360,25 +2561,23 @@ function frame() {
       targetRadius: hoverTarget ? Math.max(0.12, (hoverTarget.bumpR || hoverTarget.r * 3) * 0.9) : 0,
       dragDir: G.press?.dir ?? (G.tool === 'spatula' ? G.bladeDir : 0),
       pile: G.press?.pile,
-      low: level === 0, charge: G.care.charge,
+      low: level === 0, contact: level === 0 ? skin.contact : null, charge: G.care.charge,
       pixels: canvas.height / (2 * Math.tan(camera.fov * Math.PI / 360)),
     });
   }
 
-  // 대기 화면에서는 천천히 둘러보기
-  if (G.phase === 'title') {
-    const t = performance.now() * 0.00015;
-    CAM_MAX = fullDist();
-    CAM.tpitch = 10;
-    CAM.tx = Math.sin(t) * 2.2; CAM.ty = -1.0 + Math.cos(t * 1.3) * 2.0; CAM.tdist = CAM_MAX * (0.62 + 0.14 * Math.sin(t * 0.7));
-  }
+  else if (!level) skin.contact();
+
   if (G.phase === 'inspect') inspectCamera(dt);
   else updateCamera(dt);
   if (G.camOverride) G.camOverride(camera);
   if (G.phase === 'play' && G.tool === 'uv') tools.care.positionLamp(camera, G.lampLeft, G.lampTop);
   facialHair?.update(camera);
+  skinTiles?.update(camera, CAM.dist > NEAR_WORK || viewing || !!G.camOverride);
+  renderer.shadowMap.needsUpdate = policy.shadow(level, casting || input || deformed);
+  perf?.begin();
   renderer.render(scene, camera);
-  requestAnimationFrame(frame);
+  perf?.end(now, QUALITY[level + 1].label);
 }
 
 // ---------------------------------------------------------------- 시작
@@ -2386,7 +2585,7 @@ function frame() {
   try {
     await buildCustomer(true);
     resetCamera(true);
-    if (G.phase === 'loading') setPhase('title');
+    showTitle();
     requestAnimationFrame(frame);
   } catch (err) {
     console.error(err);
@@ -2395,4 +2594,4 @@ function frame() {
 })();
 
 // 디버그용
-window.__game = { G, surface, CAM, scene, renderer, camera, skin: () => skin, face: () => face, selectTool, zoomTo, resetCamera, noseCamera, populate, capture };
+window.__game = { perf: policy, G, surface, CAM, scene, renderer, camera, skin: () => skin, face: () => face, selectTool, zoomTo, resetCamera, noseCamera, populate, capture };
